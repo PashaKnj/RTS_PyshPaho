@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <title>Mini RTS — Phaser</title>
+  <style>
+    body { margin: 0; background: #111; display: flex; flex-direction: column; align-items: center; font-family: sans-serif; }
+    h1 { color: #ffd700; margin: 10px 0 4px; font-size: 20px; }
+    #info { color: #aaa; font-size: 13px; margin-bottom: 6px; }
+    #game { box-shadow: 0 0 20px #000; }
+  </style>
+</head>
+<body>
+  <h1>⚔ Mini RTS</h1>
+  <div id="info">ЛКМ (рамка) — выделить юнитов &nbsp;|&nbsp; ПКМ — приказ идти &nbsp;|&nbsp; A, затем ЛКМ — атака по пути &nbsp;|&nbsp; Стрелки — прокрутка камеры &nbsp;|&nbsp; Мини-карта (клик) — перенос камеры</div>
+  <div id="game"></div>
+  <script src="https://cdn.jsdelivr.net/npm/phaser@3.80.1/dist/phaser.min.js"></script>
+  <script src="game.js"></script>
+</body>
+</html>
