@@ -678,6 +678,32 @@ class Building {
       g.lineStyle(1, 0x000000).lineBetween(bx, by, bx + w, by);
       g.lineStyle(3, 0x2ecc40).lineBetween(bx, by, bx + w * ratio, by);
     }
+    // training queue dots above the building
+    if (this.trainQueue.length > 0 && this.isBuilt()) {
+      const g = this.scene.queueGfx;
+      const n = this.trainQueue.length;
+      const cy = this.y - this.size / 2 - 16;
+      const startX = this.x - (n - 1) * 5;
+      this.trainQueue.forEach((item, i) => {
+        const cx = startX + i * 10;
+        const color = item.type === 'worker' ? 0xffd700 : 0x9cc4ff;
+        g.fillStyle(0x000000, 0.55);
+        g.fillCircle(cx, cy, 5);
+        if (i === 0 && item.total > 0) {
+          // first dot = live progress ring
+          const prog = Phaser.Math.Clamp(1 - item.timeLeft / item.total, 0, 1);
+          if (prog > 0.02) {
+            g.fillStyle(color, 1);
+            g.slice(cx, cy, 4, -Math.PI / 2, -Math.PI / 2 + prog * Math.PI * 2, false, true).fillPath();
+          }
+        } else {
+          g.fillStyle(color, 0.9);
+          g.fillCircle(cx, cy, 3.5);
+        }
+        g.lineStyle(1, 0xffffff, 0.5);
+        g.strokeCircle(cx, cy, 5);
+      });
+    }
   }
 
   updateTower(dt) {
@@ -692,7 +718,7 @@ class Building {
   }
 
   train(type, time) {
-    this.trainQueue.push({ type, timeLeft: time });
+    this.trainQueue.push({ type, timeLeft: time, total: time });
   }
 
   takeDamage(dmg) {
@@ -806,6 +832,7 @@ class GameScene extends Phaser.Scene {
     this.selBoxGfx = this.add.graphics().setDepth(50);
     this.unitHpGfx = this.add.graphics().setDepth(11);
     this.buildHpGfx = this.add.graphics().setDepth(6);
+    this.queueGfx = this.add.graphics().setDepth(7);
     this.markerGfx = this.add.graphics().setDepth(4);
     this.shotGfx = this.add.graphics().setDepth(8);
     this.shots = []; // active tower shot lines {x1,y1,x2,y2,t}
@@ -1588,6 +1615,7 @@ class GameScene extends Phaser.Scene {
     // hp layers reset each frame
     this.unitHpGfx.clear();
     this.buildHpGfx.clear();
+    this.queueGfx.clear();
 
     for (const u of [...this.units]) u.update(dt);
     for (const b of [...this.buildings]) b.update(dt);
