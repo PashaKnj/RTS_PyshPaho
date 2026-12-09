@@ -431,7 +431,8 @@ class Unit {
     this.damage = type === 'worker' ? 3 : 8;
     this.speed = type === 'worker' ? 90 : 110;
     this.range = type === 'worker' ? 24 : 34;
-    this.carrying = 0; // gold carried by worker
+    this.carrying = 0; // gold carried by worker (always an integer)
+    this.mineAcc = 0;  // fractional mining progress accumulator
     this.state = 'idle';
     this.target = null;         // attack target (unit or building)
     this.orderPos = null;       // move order position
@@ -444,21 +445,29 @@ class Unit {
     const texKey = (type === 'worker' ? 'worker_' : 'warrior_') + team;
     this.sprite = scene.add.image(x, y, texKey).setDepth(10);
     this.hpBar = scene.add.graphics().setDepth(11);
-    // selection / carrying indicator ring under the unit
+    // selection indicator ring under the unit
     this.selRing = scene.add.circle(x, y, 13, 0x00ff00, 0)
       .setStrokeStyle(2, 0x00ff00).setVisible(false).setDepth(9);
+    // gold nugget in the worker's hands while carrying
+    if (type === 'worker') {
+      this.goldBag = scene.add.circle(x, y, 5, COLOR_ORE, 1)
+        .setStrokeStyle(1, 0x8a6d00, 1).setVisible(false).setDepth(11);
+    }
   }
 
   get radius() { return this.type === 'worker' ? 9 : 11; }
 
   updateRing() {
-    if (!this.selRing) return;
-    if (this.selected) {
-      this.selRing.setVisible(true).setStrokeStyle(2, 0x00ff00);
-    } else if (this.carrying > 0) {
-      this.selRing.setVisible(true).setStrokeStyle(2, COLOR_ORE);
-    } else {
-      this.selRing.setVisible(false);
+    if (this.selRing) {
+      this.selRing.setVisible(this.selected).setStrokeStyle(2, 0x00ff00);
+    }
+    if (this.goldBag) {
+      const show = this.carrying > 0;
+      this.goldBag.setVisible(show);
+      if (show) {
+        // nugget grows as the load fills up
+        this.goldBag.setScale(0.7 + 0.5 * Math.min(1, this.carrying / CARRY));
+      }
     }
   }
 
@@ -480,6 +489,7 @@ class Unit {
     this.y += (y - this.y) / d * step;
     this.sprite.setPosition(this.x, this.y);
     if (this.selRing) this.selRing.setPosition(this.x, this.y);
+    if (this.goldBag) this.goldBag.setPosition(this.x + this.radius, this.y - 2);
     return false;
   }
 
@@ -512,7 +522,7 @@ class Unit {
 
     // 3. carrying gold -> deliver to townhall (when full or no more ore)
     const noOreLeft = !this.scene.nearestOre(this.x, this.y);
-    if (this.carrying >= CARRY - 0.001 || (this.carrying > 0 && noOreLeft)) {
+    if (this.carrying >= CARRY || (this.carrying > 0 && noOreLeft)) {
       const th = sc.nearestBuilding(this, 'townhall', this.team);
       if (!th) { this.state = 'idle'; return; }
       if (this.distTo(th) > th.size / 2 + 10) {
@@ -537,14 +547,22 @@ class Unit {
     if (this.distTo(ore) > ore.r + 12) {
       this.moveToward(ore.x, ore.y, dt, ore.r + 10);
     } else {
-      // mining: CARRY gold per trip, takes ~2 seconds
+      // mining: integer gold — CARRY nuggets per trip (~2 seconds),
+      // fractional progress is accumulated and paid out in whole units
       const rate = CARRY / 2;
-      const mine = Math.min(rate * dt, CARRY - this.carrying, ore.amount);
-      ore.amount -= mine;
-      this.carrying += mine;
-      this.updateRing();
-      sc.sfxMine(ore.x, ore.y);
-      ore.refresh();
+      this.mineAcc += rate * dt;
+      let want = Math.floor(this.mineAcc);
+      if (want > 0) {
+        const mine = Math.min(want, CARRY - this.carrying, Math.floor(ore.amount));
+        if (mine > 0) {
+          this.mineAcc -= mine;
+          ore.amount -= mine;
+          this.carrying += mine;
+          this.updateRing();
+          sc.sfxMine(ore.x, ore.y);
+          ore.refresh();
+        }
+      }
       if (ore.amount <= 0) { sc.removeOre(ore); this.gathering = null; }
     }
   }
@@ -602,6 +620,7 @@ class Unit {
   destroy() {
     this.sprite.destroy();
     if (this.selRing) this.selRing.destroy();
+    if (this.goldBag) this.goldBag.destroy();
   }
 }
 
@@ -1050,7 +1069,7 @@ class GameScene extends Phaser.Scene {
   }
 
   updateUI() {
-    this.goldText.setText('💰 ' + this.gold[0]);
+    this.goldText.setText('💰 ' + Math.floor(this.gold[0]));
     const w = this.selectedUnits.filter(u => u.type === 'worker').length;
     const a = this.selectedUnits.filter(u => u.type === 'warrior').length;
     this.selText.setText(this.selectedUnits.length ? `Выделено: ${this.selectedUnits.length} (👷${w} ⚔${a})` : '');
