@@ -966,12 +966,23 @@ class GameScene extends Phaser.Scene {
     this.setupMinimap();
 
     // --- story timeline ---
-    this.time.delayedCall(600, () => this.announce('☀️ Вот она мирная жизнь!', 5000, 'harp'));
-    this.time.delayedCall(6000, () => this.announce('🌫️ Надолго ли это...', 5000, 'mystery'));
-    this.time.delayedCall(56000, () => {
-      this.announce('⚠️ Через 10 секунд к нам прибудут мародёры!', 9500);
-      this.setWaveTimer('мародёры', 10);
-      this.time.delayedCall(10000, () => this.spawnWave('marauders'));
+    // starts after the player's first click once audio is actually working
+    // (AudioContext unlocked — independent of music on/off)
+    this.storyWaiter = this.time.addEvent({
+      delay: 400, loop: true,
+      callback: () => {
+        if (this.storyStarted) return;
+        if (!SFX.ctx || SFX.ctx.state !== 'running') return;
+        this.storyStarted = true;
+        this.storyWaiter.remove();
+        this.time.delayedCall(600, () => this.announce('☀️ Вот она мирная жизнь!', 5000, 'harp'));
+        this.time.delayedCall(6000, () => this.announce('🌫️ Надолго ли это...', 5000, 'mystery'));
+        this.time.delayedCall(56000, () => {
+          this.announce('⚠️ Через 10 секунд к нам прибудут мародёры!', 9500);
+          this.setWaveTimer('мародёры', 10);
+          this.time.delayedCall(10000, () => this.spawnWave('marauders'));
+        });
+      }
     });
 
     // A key
