@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <title>Редактор — Mini RTS</title>
+  <link rel="stylesheet" href="editor.css">
+</head>
+<body>
+  <header id="topbar">
+    <div class="tb-left">
+      <span class="tb-title">⚙ Редактор Mini RTS</span>
+      <span class="tb-hint">Создавайте и меняйте постройки, юнитов и спрайты — «📁 Папка игры…» один раз привяжет папку, и «Сохранить» будет писать контент + спрайты прямо в игру</span>
+    </div>
+    <div class="tb-right">
+      <button id="btnImport" class="btn" title="Загрузить контент из JSON-файла">📥 Импорт</button>
+      <button id="btnExport" class="btn" title="Скачать весь контент одним JSON-файлом">📤 Экспорт</button>
+      <button id="btnReset" class="btn btn-warn" title="Вернуть стандартные постройку и юниты">↩ Сброс</button>
+      <button id="btnPickDir" class="btn" title="Один раз привязать папку игры: «Сохранить» будет писать rts_content.json и спрайты (assets/sprites/*.png) прямо в неё — игра подгружает спрайты из файлов">📁 Папка игры…</button>
+      <button id="btnPickFile" class="btn" title="Привязать сохранение к файлу rts_content.json в папке игры (один раз; потом «Сохранить» пишет прямо в него; спрайты тогда остаются внутри JSON)">📂 Файл…</button>
+      <button id="btnSave" class="btn btn-primary" title="Сохранить контент в rts_content.json">💾 Сохранить</button>
+      <button id="btnPlay" class="btn btn-play" title="Сохранить изменения и запустить игру">▶ Играть</button>
+      <input type="file" id="fileImport" accept=".json,application/json" hidden>
+    </div>
+  </header>
+
+  <div id="status"></div>
+
+  <main>
+    <section>
+      <div class="sec-head">
+        <h2>🖼 Библиотека спрайтов</h2>
+        <span class="tb-hint">PNG-файлы загружаются сюда через кнопки «＋ PNG…» / «＋ Спрайт-лист…» на карточках</span>
+      </div>
+      <div id="spriteList" class="sprite-grid"></div>
+    </section>
+
+    <section>
+      <div class="sec-head">
+        <h2>🏗 Постройки</h2>
+        <button class="btn btn-add" id="btnAddBuilding">＋ Добавить постройку</button>
+      </div>
+      <div id="buildingList" class="card-grid"></div>
+    </section>
+
+    <section>
+      <div class="sec-head">
+        <h2>⚔ Юниты</h2>
+        <button class="btn btn-add" id="btnAddUnit">＋ Добавить юнита</button>
+      </div>
+      <div id="unitList" class="card-grid"></div>
+    </section>
+
+    <section>
+      <div class="sec-head">
+        <h2>💰 Ресурсы</h2>
+        <button class="btn btn-add" id="btnAddResource">＋ Добавить ресурс</button>
+      </div>
+      <div id="resourceList" class="card-grid"></div>
+    </section>
+  </main>
+
+  <!-- Модалка разметки спрайт-листа -->
+  <div id="sheetModal" class="hidden">
+    <div id="sheetPanel">
+      <div class="sheet-head">
+        <span id="sheetTitle">✂ Разметка спрайт-листа</span>
+        <div class="sheet-tools">
+          <label>Сетка: <input id="sheetCols" type="number" min="1" max="64" value="4"> × <input id="sheetRows" type="number" min="1" max="64" value="1"></label>
+          <button id="sheetGridBtn" class="btn">▦ Авто-сетка</button>
+          <button id="sheetClearBtn" class="btn btn-warn">Удалить все кадры</button>
+        </div>
+        <div class="sheet-actions">
+          <button id="sheetSaveBtn" class="btn btn-primary">✓ Сохранить кадры</button>
+          <button id="sheetCancelBtn" class="btn">Отмена</button>
+        </div>
+      </div>
+      <div class="sheet-hint">Зажмите ЛКМ и протяните рамку — добавится кадр. Клик по кадру — выбрать; клавиша Delete — удалить выбранный. «▦ Авто-сетка» режет лист на равные части.</div>
+      <div id="sheetWrap"><canvas id="sheetCanvas"></canvas></div>
+      <div id="sheetFrames"></div>
+    </div>
+  </div>
+
+  <script src="content.js"></script>
+  <script src="editor.js"></script>
+</body>
+</html>

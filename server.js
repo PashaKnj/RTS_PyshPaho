@@ -1,0 +1,177 @@
+// ================= Локальный сервер для Mini RTS =================
+// Запускается двойным кликом по RTS.exe (этот файл упакован внутрь)
+// или командой «node server.js». Поднимает сервер на http://localhost:<порт>
+// и открывает игру в браузере. Нужен потому, что при открытии через file://
+// браузер блокирует чтение rts_content.json игрой.
+//
+// Никаких зависимостей — только стандартный модуль Node.js.
+
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const { exec } = require('child_process');
+
+// корень раздачи: рядом с RTS.exe (в обычном режиме — папка со скриптом)
+const ROOT = process.pkg ? path.dirname(process.execPath) : __dirname;
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif', '.svg': 'image/svg+xml', '.ico': 'image/x-icon',
+  '.md': 'text/plain; charset=utf-8', '.txt': 'text/plain; charset=utf-8',
+  '.ttf': 'font/ttf', '.otf': 'font/otf', '.woff': 'font/woff', '.woff2': 'font/woff2',
+};
+
+function openBrowser(url) {
+  // Windows: start через cmd; на всякий случай fallback на exec напрямую
+  exec('cmd /c start "" "' + url + '"', (err) => {
+    if (err) console.log('Не удалось открыть браузер автоматически: ' + url);
+  });
+}
+
+// отдельное окно БЕЗ панелей браузера (режим приложения Edge)
+function openAppWindow(url) {
+  const candidates = [
+    'msedge',
+    'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+    'C:/Program Files/Microsoft/Edge/Application/msedge.exe',
+  ];
+  const tryNext = (i) => {
+    if (i >= candidates.length) { openBrowser(url); return; } // Edge нет — вкладка
+    exec('"' + candidates[i] + '" --app="' + url + '" --window-size=1400,900', (err) => {
+      if (err) tryNext(i + 1);
+    });
+  };
+  tryNext(0);
+}
+
+// ---------- сохранение из редактора через сервер (работает в любом браузере) ----------
+// POST /__rts/save  { json: «rts_content.json» (спрайты без dataURL), sprites: { id: dataURL } }
+// → сервер пишет rts_content.json + assets/sprites/<id>.png прямо в папку игры.
+const SAFE_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+function handleSave(req, res) {
+  const chunks = [];
+  let size = 0;
+  req.on('data', (c) => {
+    size += c.length;
+    if (size > 120 * 1024 * 1024) { req.destroy(); return; } // потолок 120 МБ
+    chunks.push(c);
+  });
+  req.on('end', () => {
+    let body;
+    try {
+      body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    } catch (e) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'неверный JSON' }));
+      return;
+    }
+    try {
+      // 1) проверяем контент
+      const parsed = JSON.parse(body.json);
+      if (!parsed.units || !parsed.buildings) throw new Error('нет units/buildings');
+      // метка времени сохранения — редактор сверяет её со своим черновиком при автоимпорте
+      parsed._updatedAt = Date.now();
+      // 2) спрайты -> assets/sprites/<id>.png
+      const sprites = body.sprites || {};
+      for (const id of Object.keys(sprites)) {
+        if (!SAFE_ID.test(id)) continue; // пропускаем подозрительные имена
+        const m = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(String(sprites[id]));
+        if (!m) continue;
+        const dir = path.join(ROOT, 'assets', 'sprites');
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, id + '.png'), Buffer.from(m[1], 'base64'));
+      }
+      // 3) rts_content.json (пишем изменённый parsed — с меткой _updatedAt)
+      fs.writeFileSync(path.join(ROOT, 'rts_content.json'), JSON.stringify(parsed, null, 2));
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, sprites: Object.keys(sprites).length }));
+      console.log('[save] rts_content.json обновлён сервером (' + Object.keys(sprites).length + ' спрайт(ов))');
+    } catch (e) {
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: e.message }));
+    }
+  });
+}
+
+const server = http.createServer((req, res) => {
+  let urlPath;
+  try {
+    urlPath = decodeURIComponent(req.url.split('?')[0]);
+  } catch (e) {
+    res.writeHead(400); res.end('400'); return;
+  }
+  if (urlPath === '/') urlPath = '/index.html';
+
+  // служебные точки редактора
+  if (urlPath === '/__rts/ping' && req.method === 'GET') {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end('{"ok":true}');
+    return;
+  }
+  if (urlPath === '/__rts/save' && req.method === 'POST') {
+    handleSave(req, res);
+    return;
+  }
+
+  const filePath = path.join(ROOT, urlPath);
+  // защита от выхода за пределы папки игры (../..)
+  if (!filePath.startsWith(ROOT)) {
+    res.writeHead(403); res.end('403'); return;
+  }
+
+  fs.readFile(filePath, (err, data) => {
+    if (err) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('404: файл не найден — ' + urlPath);
+      return;
+    }
+    const ext = path.extname(filePath).toLowerCase();
+    const headers = {
+      'Content-Type': MIME[ext] || 'application/octet-stream',
+      'Cache-Control': 'no-cache', // контент игры всегда свежий
+    };
+    // Last-Modified — редактор сверяет свежесть rts_content.json со своим черновиком
+    try { headers['Last-Modified'] = fs.statSync(filePath).mtime.toUTCString(); } catch (e) { /* noop */ }
+    res.writeHead(200, headers);
+    res.end(data);
+  });
+});
+
+// ищем свободный порт: 8000, 8001, ... (если 8000 занят)
+function start(portAttempt) {
+  const port = 8000 + portAttempt;
+  server.once('error', (e) => {
+    if (e.code === 'EADDRINUSE' && portAttempt < 20) {
+      start(portAttempt + 1);
+    } else {
+      console.log('Не удалось поднять сервер: ' + e.message);
+      console.log('Нажмите Enter, чтобы закрыть окно.');
+      process.stdin.once('data', () => process.exit(1));
+    }
+  });
+  server.listen(port, '127.0.0.1', () => {
+    const url = 'http://localhost:' + port + '/index.html';
+    console.log('====================================================');
+    const editorUrl = url.replace('index.html', 'editor.html');
+    console.log('  Mini RTS: сервер запущен');
+    console.log('  Игра:     ' + url);
+    console.log('  Редактор: ' + editorUrl + ' (или RTS.exe --editor — окно без браузера)');
+    console.log('  Папка:    ' + ROOT);
+    console.log('----------------------------------------------------');
+    console.log('  Чтобы остановить — закройте это окно.');
+    console.log('====================================================');
+    if (process.argv.includes('--editor')) {
+      // режим редактора: отдельное окно без панелей браузера
+      if (!process.argv.includes('--no-browser')) openAppWindow(editorUrl);
+    } else if (!process.argv.includes('--no-browser')) {
+      openBrowser(url);
+    }
+  });
+}
+
+start(0);

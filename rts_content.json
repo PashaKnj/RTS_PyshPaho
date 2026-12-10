@@ -1,0 +1,207 @@
+{
+  "units": {
+    "worker": {
+      "name": "Рабочий",
+      "icon": "👷",
+      "sprite": "worker",
+      "attackType": "melee",
+      "damage": 3,
+      "hp": 40,
+      "speed": 90,
+      "range": 24,
+      "radius": 9,
+      "cost": 10,
+      "trainTime": 4,
+      "isWorker": true
+    },
+    "warrior": {
+      "name": "Мечник",
+      "icon": "⚔️",
+      "sprite": "warrior",
+      "attackType": "melee",
+      "damage": 8,
+      "hp": 80,
+      "speed": 110,
+      "range": 34,
+      "radius": 11,
+      "cost": 20,
+      "trainTime": 6
+    },
+    "unit1": {
+      "name": "Испугано Показывающий ",
+      "icon": "🪖",
+      "sprite": "warrior",
+      "attackType": "ranged",
+      "damage": 6,
+      "hp": 60,
+      "speed": 120,
+      "range": 200,
+      "radius": 11,
+      "cost": 23,
+      "trainTime": 7,
+      "isWorker": false,
+      "customSprite": "spr1",
+      "customFrame": 0,
+      "pivotX": 0.65,
+      "pivotY": 0.7,
+      "spriteScale": 0.5,
+      "spriteSize": 40,
+      "spriteFacesLeft": true
+    }
+  },
+  "buildings": {
+    "townhall": {
+      "name": "Ратуша",
+      "icon": "🏰",
+      "sprite": "townhall",
+      "prereq": null,
+      "hp": 500,
+      "size": 70,
+      "cost": 150,
+      "buildTime": 12,
+      "canAttack": false,
+      "attack": null,
+      "produces": [
+        "worker",
+        "unit1"
+      ],
+      "role": "townhall"
+    },
+    "barracks": {
+      "name": "Казарма",
+      "icon": "🛡️",
+      "sprite": "barracks",
+      "prereq": "townhall",
+      "hp": 350,
+      "size": 56,
+      "cost": 100,
+      "buildTime": 8,
+      "canAttack": false,
+      "attack": null,
+      "produces": [
+        "warrior",
+        "unit1"
+      ]
+    },
+    "tower": {
+      "name": "Башня",
+      "icon": "🗼",
+      "sprite": "tower",
+      "prereq": "barracks",
+      "hp": 300,
+      "size": 48,
+      "cost": 75,
+      "buildTime": 6,
+      "canAttack": true,
+      "attack": {
+        "type": "ranged",
+        "damage": 12,
+        "range": 260,
+        "cooldown": 1.5
+      },
+      "produces": []
+    }
+  },
+  "resources": {
+    "forest": {
+      "name": "Лес",
+      "icon": "🌲",
+      "gen": "forest",
+      "count": 7,
+      "amount": 0,
+      "nearBase": false,
+      "showAmount": "always",
+      "customSprite": "spr4",
+      "customFrame": 0,
+      "spriteSize": 100,
+      "pivotY": 0.85,
+      "pivotX": 0.45
+    },
+    "gold": {
+      "name": "золото 100 кластер",
+      "icon": "💰",
+      "gen": "cluster",
+      "count": 5,
+      "amount": 100,
+      "nearBase": false,
+      "showAmount": "hover",
+      "customSprite": "spr3",
+      "customFrame": 0,
+      "spriteSize": 50,
+      "pivotY": 0.75
+    },
+    "richgold": {
+      "name": "Богатая золотая жила",
+      "icon": "✨",
+      "gen": "scatter",
+      "count": 3,
+      "amount": 1000,
+      "nearBase": true,
+      "showAmount": "always",
+      "customSprite": "spr2",
+      "customFrame": 0,
+      "spriteSize": 100,
+      "pivotY": 0.8
+    },
+    "resource1": {
+      "name": "золото 200",
+      "icon": "💰",
+      "gen": "scatter",
+      "count": 10,
+      "amount": 200,
+      "nearBase": false,
+      "customSprite": "spr3",
+      "customFrame": 0,
+      "spriteSize": 60,
+      "pivotY": 0.7,
+      "showAmount": "always"
+    }
+  },
+  "sprites": {
+    "spr1": {
+      "name": "9d6c8cf9bc741ba6af1368322fc7260b.png",
+      "frames": [
+        {
+          "x": 0,
+          "y": 0,
+          "w": 480,
+          "h": 480
+        }
+      ]
+    },
+    "spr4": {
+      "name": "tree-64.png",
+      "frames": [
+        {
+          "x": 0,
+          "y": 0,
+          "w": 64,
+          "h": 64
+        }
+      ]
+    },
+    "spr2": {
+      "name": "gold-ore-64px-1.png",
+      "frames": [
+        {
+          "x": 0,
+          "y": 0,
+          "w": 64,
+          "h": 64
+        }
+      ]
+    },
+    "spr3": {
+      "name": "gold-ore-64px-2-smal.png",
+      "frames": [
+        {
+          "x": 0,
+          "y": 0,
+          "w": 64,
+          "h": 64
+        }
+      ]
+    }
+  },
+  "_updatedAt": 1796941172234
+}

@@ -4,16 +4,29 @@
   <meta charset="UTF-8">
   <title>Mini RTS — Phaser</title>
   <style>
-    body { margin: 0; background: #111; display: flex; flex-direction: column; align-items: center; font-family: sans-serif; }
-    h1 { color: #ffd700; margin: 10px 0 4px; font-size: 20px; }
-    #info { color: #aaa; font-size: 13px; margin-bottom: 6px; }
-    #game { box-shadow: 0 0 20px #000; }
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #1f1c1e; font-family: 'Pixelify Sans', sans-serif; }
+    @font-face { font-family: 'Pixelify Sans'; src: url('assets/fonts/PixelifySans.ttf') format('truetype'); font-display: block; }
+    #game { position: fixed; inset: 0; width: 100vw; height: 100vh; }
+    #game canvas { display: block; image-rendering: pixelated; image-rendering: crisp-edges; }
+    /* подсказки — поверх игры, чтобы не отнимать место у canvas */
+    #info { position: fixed; left: 50%; bottom: 46px; transform: translateX(-50%); z-index: 10;
+            color: #93b6c7; font-size: 13px; pointer-events: none; text-shadow: 0 1px 3px #1f1c1e; }
+    /* предупреждение, если rts_content.json не удалось прочитать */
+    #contentWarn { position: fixed; top: 12px; left: 50%; transform: translateX(-50%); z-index: 20;
+      display: none; background: #802835; color: #ffd7d4; border: 2px solid #d96479;
+      border-radius: 10px; padding: 8px 14px; font-size: 13px; max-width: 80%;
+      box-shadow: 0 2px 10px #1f1c1e; }
   </style>
 </head>
 <body>
-  <h1>⚔ Mini RTS</h1>
-  <div id="info">ЛКМ (рамка) — выделить юнитов &nbsp;|&nbsp; ПКМ — приказ идти &nbsp;|&nbsp; A, затем ЛКМ — атака по пути &nbsp;|&nbsp; Стрелки — прокрутка камеры &nbsp;|&nbsp; Мини-карта (клик) — перенос камеры</div>
+  <div id="info">ЛКМ (рамка) — выделить юнитов &nbsp;|&nbsp; ПКМ — приказ идти &nbsp;|&nbsp; A, затем ЛКМ — атака по пути &nbsp;|&nbsp; Стрелки — прокрутка камеры</div>
+  <div id="contentWarn">
+    ⚠ Файл <b>rts_content.json</b> не найден — игра запущена на стандартном контенте.<br>
+    Запустите игру через <b>RTS.exe</b> (или любой веб-сервер) и сохраните контент
+    в редакторе — тогда игра подхватит его автоматически.
+  </div>
   <div id="game"></div>
+  <script src="content.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/phaser@3.80.1/dist/phaser.min.js"></script>
   <script src="game.js"></script>
 </body>
