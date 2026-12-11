@@ -174,4 +174,37 @@ function start(portAttempt) {
   });
 }
 
-start(0);
+// проверка: не запущена ли уже игра (ищем наш сервер на портах 8000-8009).
+// если да — не поднимаем второй сервер (иначе получилось бы две вкладки),
+// а просто открываем уже работающий.
+function findExistingServer(fromPort, cb) {
+  if (fromPort > 8009) { cb(null); return; }
+  const req = http.get({ host: '127.0.0.1', port: fromPort, path: '/__rts/ping', timeout: 400 }, (res) => {
+    let d = '';
+    res.on('data', (c) => { d += c; });
+    res.on('end', () => {
+      let ok = false;
+      try { ok = JSON.parse(d).ok === true; } catch (e) {}
+      if (ok) cb(fromPort);
+      else findExistingServer(fromPort + 1, cb);
+    });
+  });
+  req.on('error', () => findExistingServer(fromPort + 1, cb));
+  req.on('timeout', () => { req.destroy(); findExistingServer(fromPort + 1, cb); });
+}
+
+if (process.argv.includes('--no-single-instance')) {
+  start(0);
+} else {
+  findExistingServer(8000, (port) => {
+    if (port) {
+      const url = 'http://localhost:' + port + '/index.html';
+      console.log('Игра уже запущена: ' + url);
+      console.log('Открываю существующее окно...');
+      if (!process.argv.includes('--no-browser')) openBrowser(url);
+      setTimeout(() => process.exit(0), 800);
+    } else {
+      start(0);
+    }
+  });
+}

@@ -123,6 +123,8 @@ const SFX = {
   },
   // melee hit: short thud + click
   hit() { this.noise(0.1, 0.22, 900); this.tone(130, 0.09, 'square', 0.07, 60); },
+  // глухой, но слышимый клик по активной кнопке интерфейса
+  click() { this.noise(0.05, 0.3, 500); this.tone(200, 0.05, 'square', 0.12, 90); },
   // unit death: falling tone + rumble
   death() { this.tone(280, 0.45, 'sawtooth', 0.12, 45); this.noise(0.3, 0.18, 450); },
   // building destruction: deep boom
@@ -539,6 +541,9 @@ class SceneObject {
     this.sprite = null;
     this._shadow = null;
     this._shadowDY = 0;
+    this._flipDX = 0;   // компенсация смещения спрайта при flipX (кастомный пивот)
+    this._bobX = 0;     // текущее визуальное смещение покачивания (syncSprite его сохраняет)
+    this._bobY = 0;
     this.dead = false;
   }
 
@@ -559,7 +564,16 @@ class SceneObject {
   // синхронизировать спрайт с позицией после прямого изменения x/y
   syncSprite() {
     if (!this.sprite) return;
-    this.sprite.setPosition(this.x, this.y);
+    // Компенсация флипа с кастомным пивотом: Phaser зеркалит текстуру внутри
+    // фиксированного квада, поэтому при flipX точка пивота уезжает от позиции
+    // объекта на (1 - 2*pivotX)*W. Компенсируем сдвигом +(2*pivotX - 1)*W:
+    // флип выглядит происходящим вокруг оси пивота — сам пивот остаётся на
+    // позиции объекта, зеркалится только картинка. При пивоте по центру (0.5)
+    // компенсация равна нулю — процедурная графика и постройки не затрагиваются.
+    this._flipDX = this.sprite.flipX ? (2 * this.sprite.originX - 1) * this.sprite.displayWidth : 0;
+    // ВАЖНО: добавляем покачивание (_bobX/_bobY)! syncSprite вызывается и из resolveCollisions
+    // при расталкивании юнитов в бою — без этого покачивание ходьбы сбрасывалось в ноль
+    this.sprite.setPosition(this.x + this._flipDX + this._bobX, this.y + this._bobY);
     this.sprite.setDepth(yDepth(this.y));
     if (this._shadow) {
       this._shadow.setPosition(this.x, this.y + this._shadowDY);
@@ -594,6 +608,9 @@ class Unit extends SceneObject {
     this.buildTarget = null;    // building under construction this worker builds
     this.attackCooldown = 0;
     this.selected = false;
+    this._moved = false; // двигались ли в этом кадре (для «подпрыгивания»)
+    this._bobT = 0;      // фаза визуального подпрыгивания
+    this._settleTween = null; // анимация возврата спрайта в исходное положение
 
     const texKey = resolveCustomTexture(scene, this.def) || (this.def.sprite + '_' + team);
     this.createSprite(texKey, 26); // абсолютный размер спрайта (px), отдельно от radius
@@ -625,9 +642,28 @@ class Unit extends SceneObject {
   }
 
   update(dt) {
+    this._moved = false;
     if (this.attackCooldown > 0) this.attackCooldown -= dt;
     if (this.def.isWorker) this.updateWorker(dt);
     else this.updateWarrior(dt);
+    // если в этом кадре юнит не двигался — анимацией (твином) возвращаем
+    // спрайт в исходное положение, без скачка и без покадрового затухания
+    if (!this._moved && this.sprite) {
+      const bx = this.sprite.x - (this.x + this._flipDX), by = this.sprite.y - this.y;
+      if (Math.abs(bx) > 0.05 || Math.abs(by) > 0.05) {
+        if (!this._settleTween) {
+          this._bobX = 0;   // покачивание больше не добавляем при синхронизациях
+          this._bobY = 0;
+          const sx = this.x + this._flipDX, sy = this.y;
+          this._settleTween = this.scene.tweens.add({
+            targets: this.sprite, x: sx, y: sy, duration: 130, ease: 'Quad.easeOut',
+            onComplete: () => { this._settleTween = null; this._bobT = 0; }
+          });
+        }
+      } else {
+        this._bobT = 0;
+      }
+    }
     this.drawHp();
   }
 
@@ -641,12 +677,29 @@ class Unit extends SceneObject {
     const step = Math.min(this.speed * dt, d);
     this.x += dx / d * step;
     this.y += (y - this.y) / d * step;
-    this.syncSprite(); // позиция + Y-sorting в одном месте
     // разворот спрайта по направлению движения: идём налево — зеркалим (flip),
     // идём вправо — возвращаем как было (flip обратно).
     // def.spriteFacesLeft — если картинка изначально нарисована ВЛЕВО, логика инвертируется
-    if (dx < 0) this.sprite.setFlipX(!this.def.spriteFacesLeft);
-    else if (dx > 0) this.sprite.setFlipX(!!this.def.spriteFacesLeft);
+    const mirrored = dx < 0 ? !this.def.spriteFacesLeft : !!this.def.spriteFacesLeft;
+    this.sprite.setFlipX(mirrored);
+    // Phaser зеркалит текстуру внутри фиксированного квада — при нестандартном
+    // пивоте тело бы «прыгало» вбок при развороте. syncSprite() компенсирует это
+    // сдвигом _flipDX: флип ощущается как отражение вокруг оси пивота, а сам
+    // пивот (тело персонажа) остаётся на месте
+    this.syncSprite(); // позиция + Y-sorting + компенсация флипа в одном месте
+    // визуальное «подпрыгивание» при ходьбе: лёгкий кивок под углом влево-вправо.
+    // Меняется ТОЛЬКО спрайт — тень, кольцо и мешок золота остаются в реальной позиции.
+    this._moved = true;
+    if (this._settleTween) { this._settleTween.stop(); this._settleTween = null; }
+    this._bobT += dt * 13; // частота «шагов»
+    const swing = Math.sin(this._bobT);
+    const lat = swing * 2.4;                       // смещение вбок: вправо-влево
+    const hop = Math.abs(swing) * 2;              // подскок вверх на крайних фазах
+    // храним смещение в _bobX/_bobY — syncSprite (напр. при расталкивании в бою)
+    // должно сохранять покачивание, а не сбрасывать спрайт в базовую позицию
+    this._bobX = lat;
+    this._bobY = -hop;
+    this.sprite.setPosition(this.x + this._flipDX + this._bobX, this.y + this._bobY);
     if (this.selRing) { this.selRing.setPosition(this.x, this.y); this.selRing.setDepth(yDepth(this.y, -0.001)); }
     if (this.goldBag) { this.goldBag.setPosition(this.x + this.radius, this.y - 2); this.goldBag.setDepth(yDepth(this.y, 0.002)); }
     return false;
@@ -781,6 +834,7 @@ class Unit extends SceneObject {
   }
 
   destroy() {
+    if (this._settleTween) { this._settleTween.stop(); this._settleTween = null; }
     if (this.selRing) this.selRing.destroy();
     if (this.goldBag) this.goldBag.destroy();
     super.destroy();
@@ -804,9 +858,9 @@ class Building extends SceneObject {
 
     this.createSprite(resolveCustomTexture(scene, this.def) || ('bld_' + this.def.sprite + '_' + team), 56); // абсолютный размер спрайта (px), отдельно от size
     if (!done) this.sprite.setAlpha(0.55);
-    this.label = scene.add.text(x, y, this.kindName, { fontSize: '11px', color: '#f2fffc', fontFamily: GAME_FONT, fontStyle: 'bold' })
+    this.label = scene.add.text(x, y, this.kindName, { fontSize: '11px', color: '#f2fffc', fontFamily: GAME_FONT, resolution: 2, fontStyle: 'bold' })
       .setOrigin(0.5).setDepth(yDepth(y, 0.004));
-    this.trainLabel = scene.add.text(x, y + this.size / 2 + 10, '', { fontSize: '10px', color: '#f7de83', fontFamily: GAME_FONT })
+    this.trainLabel = scene.add.text(x, y + this.size / 2 + 10, '', { fontSize: '10px', color: '#f7de83', fontFamily: GAME_FONT, resolution: 2 })
       .setOrigin(0.5, 0).setDepth(yDepth(y, 0.004));
   }
 
@@ -933,6 +987,7 @@ class Ore extends SceneObject {
       this.baseScale = this.sprite.scaleX; // запоминаем «полный» размер для вариаций
       // случайный флип по X при спавне — источники выглядят живее
       this.sprite.setFlipX(Math.random() < 0.5);
+      this.syncSprite(); // компенсация флипа: пивот источника остаётся на своей позиции
     } else {
       this.sprite = scene.add.circle(x, y, this.r, big ? 0xe8ab48 : COLOR_ORE)
         .setStrokeStyle(big ? 3 : 2, big ? 0x944815 : 0x944815).setDepth(yDepth(y));
@@ -941,7 +996,7 @@ class Ore extends SceneObject {
     this.amountMode = (this.def && this.def.showAmount === 'hover') ? 'hover' : 'always';
     this._amountShown = this.amountMode !== 'hover';
     this.text = scene.add.text(x, y, String(this.amount), {
-      fontSize: big ? '13px' : '10px', color: '#f2fffc', fontFamily: GAME_FONT, fontStyle: 'bold',
+      fontSize: big ? '13px' : '10px', color: '#f2fffc', fontFamily: GAME_FONT, resolution: 2, fontStyle: 'bold',
       backgroundColor: '#1f1c1e', padding: { x: 4, y: 1 }
     }).setOrigin(0.5).setDepth(yDepth(y, 0.005));
     this.placeLabel();
@@ -1194,6 +1249,17 @@ class GameScene extends Phaser.Scene {
     // camera
     this.cameras.main.setBounds(0, 0, WORLD_W, WORLD_H);
     this.cameras.main.setBackgroundColor('#1f1c1e');
+    this.cameras.main.setZoom(1.15); // камера приближена на 15%
+    // вторая камера для HUD: интерфейс рисуется без зума и не вылезает за края экрана.
+    // Объекты раздаются по камерам в update() по признаку scrollFactor 0 (всё, что
+    // интерфейсное, создаётся с setScrollFactor(0)).
+    this.uiCam = this.cameras.add(0, 0, this.scale.width, this.scale.height);
+    this.uiCam.setName('ui');
+    this.uiCam.setScroll(0, 0);
+    // перераспределение по камерам нужно только когда список объектов менялся;
+    // флаг ставится на каждое добавление объекта, проход выполняется в update()
+    this._camDirty = true;
+    this.sys.displayList.events.on('addedtoscene', () => { this._camDirty = true; });
     this.cameras.main.centerOn(this.playerTH.x, this.playerTH.y);
     this.cursors = this.input.keyboard.createCursorKeys();
 
@@ -1257,12 +1323,13 @@ class GameScene extends Phaser.Scene {
   makeResourceTile(index, icon) {
     const w = 128, h = 40, x = 12, y = 12 + index * (h + 8);
     const g = this.add.graphics().setScrollFactor(0).setDepth(100);
-    g.fillStyle(0x2f2a59, 0.92);
-    g.fillRoundedRect(x, y, w, h, 14);
-    g.lineStyle(2, 0x93b6c7, 0.9);
-    g.strokeRoundedRect(x, y, w, h, 14);
+    // тот же стиль, что у кнопок: прямоугольник, чёрная тень со сдвигом, без обводки
+    g.fillStyle(0x000000, 1);
+    g.fillRect(x + 6, y + 6, w, h);
+    g.fillStyle(0xfaeada, 1);
+    g.fillRect(x, y, w, h);
     const txt = this.add.text(x + w / 2, y + h / 2, icon + ' 0', {
-      fontSize: '16px', color: '#f7de83', fontFamily: GAME_FONT, fontStyle: 'bold'
+      fontSize: '16px', color: '#000000', fontFamily: GAME_FONT, resolution: 2, fontStyle: 'bold'
     }).setOrigin(0.5).setScrollFactor(0).setDepth(101);
     return { g, txt, x, y, w, h };
   }
@@ -1270,7 +1337,7 @@ class GameScene extends Phaser.Scene {
   // заголовок-секция в правой колонке
   makeSideHeader(text) {
     const obj = this.add.text(0, 0, text, {
-      fontSize: '11px', color: '#93b6c7', fontFamily: GAME_FONT, fontStyle: 'bold'
+      fontSize: '11px', color: '#93b6c7', fontFamily: GAME_FONT, resolution: 2, fontStyle: 'bold'
     }).setOrigin(0, 0.5).setScrollFactor(0).setDepth(100);
     return { header: true, obj };
   }
@@ -1281,7 +1348,7 @@ class GameScene extends Phaser.Scene {
     const btn = { w, h, cb, stateFn, enabled: true, hover: false, x: 0, y: 0 };
     btn.g = this.add.graphics().setScrollFactor(0).setDepth(100);
     btn.txt = this.add.text(0, 0, label, {
-      fontSize: '13px', color: '#f2fffc', fontFamily: GAME_FONT, align: 'center'
+      fontSize: '15px', color: '#f2fffc', fontFamily: GAME_FONT, resolution: 2, align: 'center'
     }).setOrigin(0.5).setScrollFactor(0).setDepth(101).setInteractive({ useHandCursor: true });
     btn.txt.on('pointerover', () => { btn.hover = true; this.drawSideButton(btn); });
     btn.txt.on('pointerout', () => { btn.hover = false; this.drawSideButton(btn); });
@@ -1289,9 +1356,12 @@ class GameScene extends Phaser.Scene {
       btn.refresh();
       if (!btn.enabled) {
         SFX.deny();
+        this.wobbleButton(btn);
         if (btn.denyHint) this.hintText.setText(btn.denyHint);
         return;
       }
+      SFX.click();
+      this.pulseButton(btn);
       btn.cb(btn);
     });
     btn.draw = () => this.drawSideButton(btn);
@@ -1308,14 +1378,59 @@ class GameScene extends Phaser.Scene {
   drawSideButton(btn) {
     const x = btn.x, y = btn.y;
     btn.g.clear();
-    const fill = !btn.enabled ? 0x48576e : btn.hover ? 0x48576e : 0x2f2a59;
-    const stroke = !btn.enabled ? 0x567b8c : btn.hover ? 0x93b6c7 : 0x93b6c7;
-    btn.g.fillStyle(fill, 0.95);
-    btn.g.fillRoundedRect(x, y, btn.w, btn.h, 12);
-    btn.g.lineStyle(2, stroke, 1);
-    btn.g.strokeRoundedRect(x, y, btn.w, btn.h, 12);
+    // активна — слоновая кость; неактивна — светлосерый графит (тень всегда чёрная)
+    const fill = !btn.enabled ? 0x93b6c7 : btn.hover ? 0xfaeada : 0xfaeada;
+    // рисуем относительно центра кнопки — удобно для пульса и вращения
+    btn.g.setPosition(x + btn.w / 2, y + btn.h / 2);
+    // ретро-тень: сплошная чёрная, жёсткий сдвиг вниз-вправо (без размытия)
+    btn.g.fillStyle(0x000000, 1);
+    btn.g.fillRect(-btn.w / 2 + 6, -btn.h / 2 + 6, btn.w, btn.h);
+    // простой прямоугольник без обводки и скруглений
+    btn.g.fillStyle(fill, 1);
+    btn.g.fillRect(-btn.w / 2, -btn.h / 2, btn.w, btn.h);
     btn.txt.setPosition(x + btn.w / 2, y + btn.h / 2);
-    btn.txt.setColor(!btn.enabled ? '#93b6c7' : '#f2fffc');
+    // активная — чёрный текст; неактивная — тёмно-серый
+    btn.txt.setColor(!btn.enabled ? '#48576e' : '#000000');
+  }
+
+  // нажатие на активную кнопку: короткое «проваливание» (0.1 с), затем пульсация (0.25 с).
+  // Повторное нажатие просто перезапускает анимацию — накопления твинов нет.
+  pulseButton(btn) {
+    const targets = [btn.g, btn.txt];
+    this.tweens.killTweensOf(targets);
+    // сбрасываем И масштаб, И угол — вдруг предыдущую анимацию прервали на середине
+    btn.g.setScale(1); btn.txt.setScale(1);
+    btn.g.setAngle(0); btn.txt.setAngle(0);
+    // сперва чуть уменьшилась — будто проваливается вглубь
+    this.tweens.add({
+      targets, scale: 0.9, duration: 100, ease: 'Quad.easeOut',
+      onComplete: () => this.tweens.add({
+        // затем пульс: вверх и обратно
+        targets, scale: 1.12, duration: 100, ease: 'Quad.easeOut',
+        onComplete: () => this.tweens.add({
+          targets, scale: 1, duration: 150, ease: 'Sine.easeInOut'
+        })
+      })
+    });
+  }
+
+  // нажатие на неактивную кнопку: вращение -40° → +40° (кивок на 80°) → 0, всего 0.3 с.
+  // Повторное нажатие перезапускает анимацию.
+  wobbleButton(btn) {
+    const targets = [btn.g, btn.txt];
+    this.tweens.killTweensOf(targets);
+    // сбрасываем И угол, И масштаб: пульс прошлой (активной) кнопки мог быть прерван на середине
+    btn.g.setAngle(0); btn.txt.setAngle(0);
+    btn.g.setScale(1); btn.txt.setScale(1);
+    this.tweens.add({
+      targets, angle: -40, duration: 100, ease: 'Quad.easeOut',
+      onComplete: () => this.tweens.add({
+        targets, angle: 40, duration: 100, ease: 'Quad.easeInOut',
+        onComplete: () => this.tweens.add({
+          targets, angle: 0, duration: 100, ease: 'Quad.easeIn'
+        })
+      })
+    });
   }
 
   // перекомпоновка правой колонки под текущий размер экрана
@@ -1345,20 +1460,20 @@ class GameScene extends Phaser.Scene {
     this.buildSideColumn();
 
     this.hintText = this.add.text(this.scale.width / 2, this.scale.height - 30, '', {
-      fontSize: '14px', color: '#fff7cc', fontFamily: GAME_FONT, backgroundColor: '#1f1c1e99', padding: { x: 8, y: 4 }
+      fontSize: '14px', color: '#fff7cc', fontFamily: GAME_FONT, resolution: 2, backgroundColor: '#1f1c1e99', padding: { x: 8, y: 4 }
     }).setOrigin(0.5).setScrollFactor(0).setDepth(101);
 
-    this.selText = this.add.text(this.scale.width / 2, 14, '', { fontSize: '14px', color: '#bce9f5', fontFamily: GAME_FONT })
+    this.selText = this.add.text(this.scale.width / 2, 14, '', { fontSize: '14px', color: '#bce9f5', fontFamily: GAME_FONT, resolution: 2 })
       .setOrigin(0.5, 0).setScrollFactor(0).setDepth(101);
 
     // wave countdown timer (under the top-center info, centered)
     this.timerText = this.add.text(this.scale.width / 2, 50, '', {
-      fontSize: '17px', color: '#f5a48e', fontFamily: GAME_FONT, backgroundColor: '#1f1c1eaa',
+      fontSize: '17px', color: '#f5a48e', fontFamily: GAME_FONT, resolution: 2, backgroundColor: '#1f1c1eaa',
       padding: { x: 10, y: 4 }, fontStyle: 'bold'
     }).setOrigin(0.5, 0).setScrollFactor(0).setDepth(101).setVisible(false);
 
     // music on/off toggle (bottom-left corner, away from the minimap)
-    this.btnMusic = this.add.text(12, this.scale.height - 12, '🔊', { fontSize: '22px', fontFamily: GAME_FONT })
+    this.btnMusic = this.add.text(12, this.scale.height - 12, '🔊', { fontSize: '22px', fontFamily: GAME_FONT, resolution: 2 })
       .setOrigin(0, 1).setScrollFactor(0).setDepth(101).setInteractive({ useHandCursor: true });
     this.btnMusic.on('pointerdown', () => {
       SFX.ensure();
@@ -1524,6 +1639,9 @@ class GameScene extends Phaser.Scene {
 
   // обработчик ресайза: сдвигаем привязанные к краям экрана элементы
   onResize() {
+    if (this.uiCam) {
+      this.uiCam.setSize(this.scale.width, this.scale.height);
+    }
     this.layoutSideColumn();
     if (this.hintText) {
       this.hintText.setPosition(this.scale.width / 2, this.scale.height - 30);
@@ -1704,10 +1822,12 @@ class GameScene extends Phaser.Scene {
       g.fillStyle(u.team === 0 ? 0x93b6c7 : 0xf5a48e, 1);
       g.fillRect(this.mmX + u.x * s - 1, this.mmY + u.y * s - 1, 2, 2);
     }
-    // current viewport rectangle
-    const cam = this.cameras.main;
+    // прямоугольник обзора: worldView — точно вычисленная Phaser'ом видимая область
+    // (scrollX/scrollY при зуме не совпадают с левым верхним углом, т.к. зум
+    // идёт от центра экрана, поэтому берём именно worldView)
+    const wv = this.cameras.main.worldView;
     g.lineStyle(1, 0xf2fffc, 0.9)
-      .strokeRect(this.mmX + cam.scrollX * s, this.mmY + cam.scrollY * s, cam.width * s, cam.height * s);
+      .strokeRect(this.mmX + wv.x * s, this.mmY + wv.y * s, wv.width * s, wv.height * s);
   }
 
   // генерация ресурсов по данным из редактора (_resourcesLib).
@@ -1748,6 +1868,10 @@ class GameScene extends Phaser.Scene {
               img.setScale(img.scale * Phaser.Math.FloatBetween(0.9, 1.5));
             } else {
               img.setScale(Phaser.Math.FloatBetween(0.9, 1.5));
+            }
+            // компенсация флипа с кастомным пивотом: точка пивота остаётся на месте спавна
+            if (img.flipX && img.originX !== 0.5) {
+              img.x = x + (2 * img.originX - 1) * img.displayWidth;
             }
             // тень под деревом (статичная, Y-sorting как у остальных объектов)
             const tw = Phaser.Math.Clamp(img.displayWidth * 0.6, 10, 120);
@@ -1911,7 +2035,7 @@ class GameScene extends Phaser.Scene {
     this.rallyGfx.lineStyle(2, 0xf7de83, 0.9).strokeCircle(x, y, 16);
     this.rallyGfx.lineStyle(1, 0xf7de83, 0.5).lineBetween(x - 24, y, x + 24, y);
     this.rallyGfx.lineStyle(1, 0xf7de83, 0.5).lineBetween(x, y - 24, x, y + 24);
-    this.rallyFlag = this.add.text(x, y - 26, '🚩', { fontSize: '18px', fontFamily: GAME_FONT }).setOrigin(0.5).setDepth(yDepth(y, 0.005));
+    this.rallyFlag = this.add.text(x, y - 26, '🚩', { fontSize: '18px', fontFamily: GAME_FONT, resolution: 2 }).setOrigin(0.5).setDepth(yDepth(y, 0.005));
   }
 
   // ================= Building placement =================
@@ -1968,7 +2092,7 @@ class GameScene extends Phaser.Scene {
     if (SFX[snd]) SFX[snd]();
     if (this.banner) { this.banner.destroy(); this.banner = null; }
     this.banner = this.add.text(this.scale.width / 2, 90, text, {
-      fontSize: '24px', color: '#fff7cc', backgroundColor: '#1f1c1ecc', fontFamily: GAME_FONT,
+      fontSize: '24px', color: '#fff7cc', backgroundColor: '#1f1c1ecc', fontFamily: GAME_FONT, resolution: 2,
       padding: { x: 16, y: 10 }, fontStyle: 'bold', align: 'center',
       wordWrap: { width: this.scale.width - 120 }
     }).setOrigin(0.5, 0).setScrollFactor(0).setDepth(150).setAlpha(0);
@@ -2200,15 +2324,37 @@ class GameScene extends Phaser.Scene {
     this.add.rectangle(this.scale.width / 2, this.scale.height / 2, this.scale.width, 120, 0x1f1c1e, 0.8)
       .setScrollFactor(0).setDepth(200);
     this.add.text(this.scale.width / 2, this.scale.height / 2, msg, {
-      fontSize: '32px', color: '#f7de83', fontFamily: GAME_FONT, fontStyle: 'bold'
+      fontSize: '32px', color: '#f7de83', fontFamily: GAME_FONT, resolution: 2, fontStyle: 'bold'
     }).setOrigin(0.5).setScrollFactor(0).setDepth(201);
     this.add.text(this.scale.width / 2, this.scale.height / 2 + 45, 'Обновите страницу, чтобы сыграть снова', {
-      fontSize: '16px', color: '#93b6c7', fontFamily: GAME_FONT
+      fontSize: '16px', color: '#93b6c7', fontFamily: GAME_FONT, resolution: 2
     }).setOrigin(0.5).setScrollFactor(0).setDepth(201);
   }
 
   // ================= Main loop =================
+  // раздача объектов по камерам: HUD (scrollFactor 0, создаётся с setScrollFactor(0))
+  // рисуется только на uiCam, мир — только на main (иначе HUD увеличивался бы зумом).
+  // Вызывается не каждый кадр, а только когда список объектов менялся (_camDirty):
+  // отсрочка нужна, т.к. объект добавляется в список до вызова цепочки
+  // .setScrollFactor(0)/.setDepth(...), и сразу после add() признак ещё не выставлен.
+  assignCameras() {
+    if (!this.uiCam) return;
+    const mf = this.cameras.main.id;
+    const uf = this.uiCam.id;
+    const list = this.children.list;
+    for (let i = 0; i < list.length; i++) {
+      const ch = list[i];
+      if (ch.cameraFilter !== undefined) {
+        ch.cameraFilter = (ch.scrollFactorX === 0) ? mf : uf;
+      }
+    }
+  }
+
   update(time, delta) {
+    if (this._camDirty) {
+      this._camDirty = false;
+      this.assignCameras();
+    }
     if (this.gameOver) return;
     const dt = delta / 1000;
 
