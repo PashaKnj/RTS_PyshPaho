@@ -1,5 +1,5 @@
 // ============ Mini RTS on Phaser 3 ============
-const WORLD_W = 2400;
+const WORLD_W = 4800;
 const WORLD_H = 1600;
 // пиксельный шрифт проекта (assets/fonts/PixelifySans.ttf, подключён в index.html)
 // запасной Segoe UI Emoji — чтобы эмодзи (🔊, 🚩) не ломались

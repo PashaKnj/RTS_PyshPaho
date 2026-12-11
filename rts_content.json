@@ -47,6 +47,26 @@
       "spriteScale": 0.5,
       "spriteSize": 40,
       "spriteFacesLeft": true
+    },
+    "unit2": {
+      "name": "Women",
+      "icon": "🪖",
+      "sprite": "warrior",
+      "attackType": "melee",
+      "damage": 20,
+      "hp": 240,
+      "speed": 100,
+      "range": 35,
+      "radius": 14,
+      "cost": 70,
+      "trainTime": 15,
+      "isWorker": false,
+      "customSprite": "spr5",
+      "customFrame": 0,
+      "spriteSize": 70,
+      "pivotY": 0.95,
+      "pivotX": 0.55,
+      "spriteFacesLeft": true
     }
   },
   "buildings": {
@@ -55,15 +75,14 @@
       "icon": "🏰",
       "sprite": "townhall",
       "prereq": null,
-      "hp": 500,
+      "hp": 700,
       "size": 70,
       "cost": 150,
       "buildTime": 12,
       "canAttack": false,
       "attack": null,
       "produces": [
-        "worker",
-        "unit1"
+        "worker"
       ],
       "role": "townhall"
     },
@@ -84,13 +103,13 @@
       ]
     },
     "tower": {
-      "name": "Башня",
+      "name": "Башня Рапунции",
       "icon": "🗼",
       "sprite": "tower",
       "prereq": "barracks",
-      "hp": 300,
-      "size": 48,
-      "cost": 75,
+      "hp": 400,
+      "size": 60,
+      "cost": 250,
       "buildTime": 6,
       "canAttack": true,
       "attack": {
@@ -99,7 +118,9 @@
         "range": 260,
         "cooldown": 1.5
       },
-      "produces": []
+      "produces": [
+        "unit2"
+      ]
     }
   },
   "resources": {
@@ -201,7 +222,18 @@
           "h": 64
         }
       ]
+    },
+    "spr5": {
+      "name": "woomen-1.png",
+      "frames": [
+        {
+          "x": 0,
+          "y": 0,
+          "w": 256,
+          "h": 256
+        }
+      ]
     }
   },
-  "_updatedAt": 1796941172234
+  "_updatedAt": 1797008775670
 }
