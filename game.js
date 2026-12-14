@@ -442,6 +442,8 @@ class SceneObject {
 
   destroy() {
     this.dead = true;
+    // освобождаем занятые тайлы (постройки/источники) при уничтожении
+    if (this.scene && this.scene.releaseOccupancy) this.scene.releaseOccupancy(this);
     if (this.sprite) this.sprite.destroy();
     if (this._shadow) this._shadow.destroy();
   }
@@ -717,10 +719,19 @@ class Building extends SceneObject {
 
     this.createSprite(resolveCustomTexture(scene, this.def) || 'blank-building'); // пиксельная мерка — см. SPRITE_PX
     if (!done) this.sprite.setAlpha(0.55);
-    this.label = scene.add.text(x, y, this.kindName, { fontSize: '11px', color: '#f2fffc', fontFamily: GAME_FONT, resolution: 2, fontStyle: 'bold' })
-      .setOrigin(0.5).setDepth(yDepth(y, 0.004));
-    this.trainLabel = scene.add.text(x, y + this.size / 2 + 10, '', { fontSize: '10px', color: '#f7de83', fontFamily: GAME_FONT, resolution: 2 })
-      .setOrigin(0.5, 0).setDepth(yDepth(y, 0.004));
+    scene.registerOccupancy(this); // здание занимает тайлы — см. тайловую постановку
+    // привязка к тайловой сетке: спрайт стоит РОВНО на тайлах (тайлы из
+    // registerOccupancy не меняются — snapToTiles идемпотентна). Нужно для
+    // АВТОСОЗДАННОЙ ратуши (случайные координаты); координаты из
+    // tryPlaceBuilding уже по сетке — здесь это no-op.
+    const snap = scene.snapToTiles(this.sprite, this.x, this.y);
+    this.x = snap.x; this.y = snap.y;
+    this.syncSprite();
+    // лейблы — уже от ПРИВЯЗАННОЙ позиции
+    this.label = scene.add.text(this.x, this.y, this.kindName, { fontSize: '11px', color: '#f2fffc', fontFamily: GAME_FONT, resolution: 2, fontStyle: 'bold' })
+      .setOrigin(0.5).setDepth(yDepth(this.y, 0.004));
+    this.trainLabel = scene.add.text(this.x, this.y + this.size / 2 + 10, '', { fontSize: '10px', color: '#f7de83', fontFamily: GAME_FONT, resolution: 2 })
+      .setOrigin(0.5, 0).setDepth(yDepth(this.y, 0.004));
     this.cancelBtn = null;                 // ✖-кнопка отмены стройки (только у строек)
     if (!done) this.createCancelButton();
   }
@@ -871,6 +882,7 @@ class Ore extends SceneObject {
     // случайный флип по X при спавне — источники выглядят живее
     this.sprite.setFlipX(rtsRand() < 0.5);
     this.syncSprite(); // компенсация флипа: пивот источника остаётся на своей позиции
+    scene.registerOccupancy(this); // источник тоже занимает тайлы
     // количество: тёмная подложка-прямоугольник под спрайтом + белые цифры
     this.amountMode = (this.def && this.def.showAmount === 'hover') ? 'hover' : 'always';
     this._amountShown = this.amountMode !== 'hover';
@@ -1144,10 +1156,19 @@ class GameScene extends Phaser.Scene {
       }
     });
     this.input.keyboard.on('keydown-ESC', () => {
+      if (this.placeMode) {
+        // ESC — отмена установки: золото возвращается (как и по ✖-отмене)
+        const refund = BUILDING_TYPES[this.placeMode].cost;
+        this.gold[0] += refund;
+        this.updateUI();
+        this.hintText.setText('Отменено. Золото возвращено: ' + refund + ' 💰');
+        this.placeMode = null;
+        this.clearPlacementPreview();
+      } else {
+        this.hintText.setText('');
+      }
       this.attackModeArmed = false;
-      this.placeMode = null;
       this.rallyMode = false;
-      this.hintText.setText('');
     });
   }
 
@@ -1545,6 +1566,8 @@ class GameScene extends Phaser.Scene {
 
     this.input.on('pointermove', (pointer) => {
       if (this.mmDrag) { this.minimapJump(pointer); return; }
+      // режим установки здания: призрак + подсветка тайлов следуют за курсором
+      if (this.placeMode) { this.updatePlacementPreview(pointer); return; }
       if (!this.dragStart) return;
       const x = Math.min(this.dragStart.x, pointer.worldX);
       const y = Math.min(this.dragStart.y, pointer.worldY);
@@ -1707,6 +1730,15 @@ class GameScene extends Phaser.Scene {
             this.add.image(x, tb - tw * 0.05, 'shadow')
               .setDisplaySize(tw, tw * 0.375)
               .setDepth(yDepth(y) - 0.003);
+            // дерево тоже занимает тайлы — постановка зданий это учитывает
+            if (!this.occTiles) this.occTiles = new Map();
+            const tSnap = this.snapToTiles(img, x, y);
+            img._tiles = tSnap.tiles;
+            for (const t of tSnap.tiles) {
+              if (!this.occTiles.has(this.tileKey(t.tx, t.ty))) {
+                this.occTiles.set(this.tileKey(t.tx, t.ty), img);
+              }
+            }
           }
         }
       } else {
@@ -1866,7 +1898,108 @@ class GameScene extends Phaser.Scene {
     this.rallyFlag = this.add.text(x, y - 26, '🚩', { fontSize: '18px', fontFamily: GAME_FONT, resolution: 2 }).setOrigin(0.5).setDepth(yDepth(y, 0.005));
   }
 
-  // ================= Building placement =================
+  // ================= Building placement (тайловая) =================
+  // Здания ставятся по тайловой сетке: 1 тайл = RTS_TILE_WORLD мировых пикселей.
+  // Отпечаток здания = итоговый размер спрайта в пикселях → число тайлов
+  // (например, спрайт 128×128 px → 4×4 тайла по 32 px). Занятые тайлы
+  // (постройки, источники, деревья) хранятся в occTiles: 'tx,ty' → объект-владелец.
+  tileKey(tx, ty) { return tx + ',' + ty; }
+
+  // Отпечаток спрайта на тайлах, привязанный к сетке.
+  // Возвращаемый якорь (x, y) устроен так, что визуальный центр спрайта
+  // (с учётом пивота) попадает в центр отпечатка — функция идемпотентна:
+  // повторный snapToTiles(img, x, y) даст те же тайлы.
+  snapToTiles(img, wx, wy) {
+    const T = RTS_TILE_WORLD;
+    const w = img.displayWidth, h = img.displayHeight;
+    const tw = Math.max(1, Math.round(w / T));
+    const th = Math.max(1, Math.round(h / T));
+    const ox = img.originX != null ? img.originX : 0.5;
+    const oy = img.originY != null ? img.originY : 0.5;
+    const cxv = wx + (0.5 - ox) * w;   // визуальный центр спрайта в мире
+    const cyv = wy + (0.5 - oy) * h;
+    let x0 = Math.round(cxv / T - tw / 2);
+    let y0 = Math.round(cyv / T - th / 2);
+    x0 = Phaser.Math.Clamp(x0, 0, Math.floor(WORLD_W / T) - tw);
+    y0 = Phaser.Math.Clamp(y0, 0, Math.floor(WORLD_H / T) - th);
+    const tiles = [];
+    for (let ty = y0; ty < y0 + th; ty++)
+      for (let tx = x0; tx < x0 + tw; tx++) tiles.push({ tx: tx, ty: ty });
+    return {
+      x: x0 * T + tw * T / 2 + (ox - 0.5) * w,
+      y: y0 * T + th * T / 2 + (oy - 0.5) * h,
+      tiles: tiles, tw: tw, th: th
+    };
+  }
+
+  // Регистрация занятых тайлов постройки/источника (деревья регистрируются при генерации)
+  registerOccupancy(obj) {
+    if (!this.occTiles) this.occTiles = new Map();
+    if (!obj.sprite) return;
+    const snap = this.snapToTiles(obj.sprite, obj.x, obj.y);
+    obj._tiles = snap.tiles;
+    for (const t of snap.tiles) this.occTiles.set(this.tileKey(t.tx, t.ty), obj);
+  }
+
+  // Освобождение тайлов при уничтожении постройки/источника
+  releaseOccupancy(obj) {
+    if (!this.occTiles || !obj._tiles) return;
+    for (const t of obj._tiles) {
+      if (this.occTiles.get(this.tileKey(t.tx, t.ty)) === obj) this.occTiles.delete(this.tileKey(t.tx, t.ty));
+    }
+    obj._tiles = null;
+  }
+
+  // призрак здания + подсветка отпечатка + пунктирная сетка вокруг курсора
+  initPlacementPreview() {
+    const def = BUILDING_TYPES[this.placeMode];
+    if (!this.occTiles) this.occTiles = new Map();
+    this.placeGfx = this.add.graphics().setDepth(19);
+    const tex = resolveCustomTexture(this, def) || 'blank-building';
+    this.placeGhost = this.add.image(0, 0, tex).setDepth(19.6).setAlpha(0.6);
+    this.placeGhost.setScale(SPRITE_PX);
+    applySpriteTuning(this.placeGhost, def);
+    // сразу показать превью в центре экрана — до первого движения мыши
+    const wv = this.cameras.main.worldView;
+    this.updatePlacementPreview({ worldX: wv.x + wv.width / 2, worldY: wv.y + wv.height / 2 });
+  }
+
+  clearPlacementPreview() {
+    if (this.placeGhost) { this.placeGhost.destroy(); this.placeGhost = null; }
+    if (this.placeGfx) { this.placeGfx.destroy(); this.placeGfx = null; }
+  }
+
+  // перерисовка превью под курсором: призрак на сетке, тайлы зелёные/красные,
+  // серая пунктирная сетка 15×15 тайлов вокруг курсора
+  updatePlacementPreview(pointer) {
+    if (!this.placeGhost || !this.placeGfx) return;
+    const T = RTS_TILE_WORLD;
+    const snap = this.snapToTiles(this.placeGhost, pointer.worldX, pointer.worldY);
+    this.placeGhost.setPosition(snap.x, snap.y);
+    const g = this.placeGfx;
+    g.clear();
+    // пунктирная сетка вокруг курсора: 15 тайлов (±7), цвет — серо-синий палитры
+    const R = 7;
+    const gcx = Math.floor(pointer.worldX / T), gcy = Math.floor(pointer.worldY / T);
+    const x1 = (gcx - R) * T, y1 = (gcy - R) * T;
+    const x2 = (gcx + R + 1) * T, y2 = (gcy + R + 1) * T;
+    g.lineStyle(2, 0x567b8c, 0.9);
+    for (let i = gcx - R; i <= gcx + R + 1; i++) {
+      for (let y = y1; y < y2; y += 10) g.lineBetween(i * T, y, i * T, Math.min(y + 5, y2));
+    }
+    for (let j = gcy - R; j <= gcy + R + 1; j++) {
+      for (let x = x1; x < x2; x += 10) g.lineBetween(x, j * T, Math.min(x + 5, x2), j * T);
+    }
+    // отпечаток: свободный тайл — зелёный, занятый — красный
+    for (const t of snap.tiles) {
+      const busy = this.occTiles.has(this.tileKey(t.tx, t.ty));
+      g.fillStyle(busy ? 0xb5502f : 0x7ba67c, 0.55);
+      g.fillRect(t.tx * T, t.ty * T, T, T);
+      g.lineStyle(2, busy ? 0xf5a48e : 0xc3ebcd, 0.9);
+      g.strokeRect(t.tx * T + 1, t.ty * T + 1, T - 2, T - 2);
+    }
+  }
+
   startPlace(kind) {
     if (this.gameOver) return;
     const def = BUILDING_TYPES[kind];
@@ -1888,7 +2021,8 @@ class GameScene extends Phaser.Scene {
       return;
     }
     this.placeMode = kind;
-    this.hintText.setText('Кликните ЛКМ на карте, чтобы построить: ' + KIND_NAMES[kind] + ' — пойдёт ближайший рабочий (ESC — отмена)');
+    this.initPlacementPreview();
+    this.hintText.setText('Выберите место: зелёные тайлы — свободно, красные — занято. Клик ЛКМ — строить (ESC — отмена с возвратом)');
   }
 
   // свободные рабочие: команда 0, живы и не заняты постройкой (idолоту/приказы можно оторвать)
@@ -1901,14 +2035,17 @@ class GameScene extends Phaser.Scene {
   tryPlaceBuilding(x, y) {
     if (!this.placeMode) return; // защита: вызов вне режима установки
     const kind = this.placeMode;
-    const ok = !this.buildings.some(b =>
-      Phaser.Math.Distance.Between(x, y, b.x, b.y) < b.size / 2 + 50);
-    if (!ok) {
-      this.hintText.setText('Слишком близко к другим зданиям! Деньги возвращены.');
+    // тайловая проверка: хотя бы один тайл отпечатка занят — поставить нельзя
+    const snap = this.placeGhost ? this.snapToTiles(this.placeGhost, x, y) : null;
+    const busy = !!(snap && snap.tiles.some(t =>
+      this.occTiles.has(this.tileKey(t.tx, t.ty))));
+    if (busy) {
+      this.hintText.setText('Тайлы здесь заняты! Золото возвращено.');
       this.gold[0] += BUILDING_TYPES[kind].cost;
       this.updateUI();
     } else {
-      const b = new Building(this, x, y, kind, 0, false);
+      // здание ставится с привязкой к сетке тайлов
+      const b = new Building(this, snap ? snap.x : x, snap ? snap.y : y, kind, 0, false);
       this.buildings.push(b);
       // строит БЛИЖАЙШИЙ свободный рабочий (выделять заранее больше не нужно)
       const free = this.freeBuilders()
@@ -1930,6 +2067,7 @@ class GameScene extends Phaser.Scene {
       }
     }
     this.placeMode = null;
+    this.clearPlacementPreview(); // призрак/сетка больше не нужны
   }
 
   onBuildingDone(b) {
@@ -2221,6 +2359,11 @@ class GameScene extends Phaser.Scene {
     }
     if (this.gameOver) return;
     const dt = delta / 1000;
+
+    // призрак здания в режиме установки: мягкое мерцание по синусоиде
+    if (this.placeGhost) {
+      this.placeGhost.setAlpha(0.55 + 0.25 * Math.sin(time * 0.007));
+    }
 
     // camera with arrows
     const cs = 700 * dt;
