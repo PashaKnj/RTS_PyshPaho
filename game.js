@@ -2360,9 +2360,19 @@ class GameScene extends Phaser.Scene {
     if (this.gameOver) return;
     const dt = delta / 1000;
 
-    // призрак здания в режиме установки: мягкое мерцание по синусоиде
+    // призрак здания в режиме установки: мерцание по синусоиде + ПРИВЯЗКА К МЫШИ
+    // КАЖДЫЙ КАДР (иначе при прокрутке камеры призрак остаётся на старом месте,
+    // пока мышь не сдвинется). activePointer.worldX/Y Phaser пересчитывает
+    // каждый кадр с учётом текущего положения камеры — см. InputPlugin.update.
     if (this.placeGhost) {
       this.placeGhost.setAlpha(0.55 + 0.25 * Math.sin(time * 0.007));
+    }
+    if (this.placeMode) {
+      // ВАЖНО: activePointer.worldX Phaser НЕ пересчитывает при движении камеры —
+      // пересчитываем мировые координаты курсора сами, каждый кадр.
+      const ptr = this.input.activePointer;
+      const wpt = this.cameras.main.getWorldPoint(ptr.x, ptr.y);
+      this.updatePlacementPreview({ worldX: wpt.x, worldY: wpt.y });
     }
 
     // camera with arrows
