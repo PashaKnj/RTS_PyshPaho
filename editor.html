@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <title>Редактор — Mini RTS</title>
+  <link rel="icon" href="data:,">
   <link rel="stylesheet" href="editor.css">
 </head>
 <body>
@@ -25,37 +26,92 @@
 
   <div id="status"></div>
 
-  <main>
-    <section>
-      <div class="sec-head">
-        <h2>🖼 Библиотека спрайтов</h2>
-        <span class="tb-hint">PNG-файлы загружаются сюда через кнопки «＋ PNG…» / «＋ Спрайт-лист…» на карточках</span>
-      </div>
-      <div id="spriteList" class="sprite-grid"></div>
-    </section>
+  <!-- Вкладки и подкладки строятся из EDITOR_TABS в editor.js.
+       Новая вкладка = запись в EDITOR_TABS + <section class="tab-panel" data-panel="..."> ниже. -->
+  <nav id="tabbar" aria-label="Вкладки"></nav>
+  <nav id="subtabbar" aria-label="Подкладки"></nav>
 
-    <section>
-      <div class="sec-head">
+  <main>
+    <!-- Вкладка «Постройки и юниты» → подкладка «Постройки» -->
+    <section class="tab-panel hidden" data-panel="buildings">
+      <div class="panel-head">
         <h2>🏗 Постройки</h2>
-        <button class="btn btn-add" id="btnAddBuilding">＋ Добавить постройку</button>
+        <button class="btn" id="btnAddBuilding">＋ Добавить постройку</button>
       </div>
       <div id="buildingList" class="card-grid"></div>
     </section>
 
-    <section>
-      <div class="sec-head">
+    <!-- Вкладка «Постройки и юниты» → подкладка «Юниты» -->
+    <section class="tab-panel hidden" data-panel="units">
+      <div class="panel-head">
         <h2>⚔ Юниты</h2>
-        <button class="btn btn-add" id="btnAddUnit">＋ Добавить юнита</button>
+        <button class="btn" id="btnAddUnit">＋ Добавить юнита</button>
       </div>
       <div id="unitList" class="card-grid"></div>
     </section>
 
-    <section>
-      <div class="sec-head">
-        <h2>💰 Ресурсы</h2>
-        <button class="btn btn-add" id="btnAddResource">＋ Добавить ресурс</button>
+    <!-- Вкладка «Карта» → подкладка «Объекты на карте» (ресурсы) -->
+    <section class="tab-panel hidden" data-panel="mapobjects">
+      <div class="panel-head">
+        <h2>💰 Объекты на карте</h2>
+        <button class="btn" id="btnAddResource">＋ Добавить ресурс</button>
       </div>
       <div id="resourceList" class="card-grid"></div>
+    </section>
+
+    <!-- Вкладка «Карта» → подкладка «Настройки карты» (задел на будущее) -->
+    <section class="tab-panel hidden" data-panel="mapsettings">
+      <div class="panel-head">
+        <h2>⚙ Настройки карты</h2>
+      </div>
+      <div class="empty-note">Раздел в разработке: здесь появятся настройки карты — размер карты, стартовая база, волны врагов и прочее.</div>
+    </section>
+
+    <!-- Вкладка «Карта» → подкладка «Слои генерации» (тайлы земли по шумам) -->
+    <section class="tab-panel hidden" id="panel-maplayers" data-panel="maplayers">
+      <div class="panel-head">
+        <h2>🌫 Слои генерации карты</h2>
+        <div class="mapgen-tools">
+          <label>Сид: <input id="mapSeed" type="number" min="0" step="1"></label>
+          <button id="btnMapSeedRnd" class="btn" title="Случайный сид">🎲</button>
+          <button id="btnMapPreview" class="btn btn-primary" title="Перерисовать превью карты">🔄 Превью</button>
+        </div>
+      </div>
+      <div class="hint-note">Слои шумов обрабатываются <b>по очереди</b>: первый слой, чей шум попал в полосу, забирает клетку под свой тайл. Остальные — базовый тайл. Переходы между зонами — дизеринг.</div>
+      <div id="mapPreviewWrap"><canvas id="mapPreview"></canvas></div>
+      <div class="mapgen-base">
+        <label>Базовый тайл (по умолчанию):
+          <select id="mapBaseTile"></select>
+        </label>
+        <label><input id="mapDither" type="checkbox" checked> Дизеринг-переходы между зонами</label>
+      </div>
+      <div class="panel-head" style="margin-top:8px;">
+        <h3>Слои (сверху вниз = приоритет)</h3>
+        <button id="btnAddMapLayer" class="btn">＋ Добавить слой</button>
+      </div>
+      <div id="mapLayerList" class="maplayer-list"></div>
+      <div class="panel-head" style="margin-top:8px;">
+        <h3>Оверлеи (поверх тайлов)</h3>
+      </div>
+      <div id="mapOverlayBox" class="mapoverlay-box"></div>
+    </section>
+
+    <!-- Вкладка «Карта» → подкладка «Плитки» (свои спрайты тайлов местностей) -->
+    <section class="tab-panel hidden" data-panel="maptiles">
+      <div class="panel-head">
+        <h2>🧱 Плитки местностей</h2>
+        <span class="hint-note">Свой спрайт (PNG или кадр из листа) для каждого типа земли. Без выбора — рисуется процедурный вариант. Меняется со следующей генерации карты.</span>
+      </div>
+      <div id="tileList" class="card-list"></div>
+    </section>
+
+    <!-- Вкладка «Асеты» → подкладка «Спрайты и атласы» -->
+    <section class="tab-panel hidden" data-panel="sprites">
+      <div class="panel-head">
+        <h2>🖼 Спрайты и атласы</h2>
+        <span class="hint-note">PNG загружаются сюда через кнопки «＋ PNG…» / «＋ Лист…» на карточках юнитов, построек и ресурсов</span>
+      </div>
+      <div id="spriteList" class="sprite-grid"></div>
     </section>
   </main>
 
@@ -81,6 +137,7 @@
   </div>
 
   <script src="content.js"></script>
+  <script src="mapgen.js"></script>
   <script src="editor.js"></script>
 </body>
 </html>

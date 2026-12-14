@@ -12,12 +12,33 @@ let content = loadRTSContent(); // { units: {...}, buildings: {...} } — чер
 let sprites = loadRTSSprites(); // библиотека пользовательских PNG/листов
 let dirty = false;
 
+// системные PNG-заглушки игры (им вместо процедурной графики): всегда есть в
+// библиотеке, удалить из редактора нельзя (помечены builtin: true)
+function ensureBuiltinSprites() {
+  const list = [
+    ['blank-unit', 'blank-unit.png (заглушка юнита)', 64],
+    ['blank-building', 'blank-building.png (заглушка постройки)', 128],
+    ['blank-ore', 'blank-ore.png (заглушка ресурса)', 64],
+  ];
+  let added = false;
+  for (const [id, name, size] of list) {
+    if (!sprites[id]) { sprites[id] = { name: name, builtin: true, frames: [{ x: 0, y: 0, w: size, h: size }] }; added = true; }
+    // у системных заглушек размеры кадров фиксированы — чиним устаревшие метаданные
+    else if (sprites[id].builtin) sprites[id].frames = [{ x: 0, y: 0, w: size, h: size }];
+  }
+  if (added) saveRTSSprites(sprites);
+}
+ensureBuiltinSprites(); // подхватываем заглушки и в старых черновиках
+
 const $ = (sel) => document.querySelector(sel);
 
-// ---------------- превью спрайтов на canvas (копия процедурной графики игры) ----------------
-const TEAM_COLOR = '#567b8c';
+// ---------------- превью спрайтов на canvas ----------------
+// Процедурной графики в игре больше нет: без своего спрайта объект выглядит
+// как PNG-заглушка (blank-*), поэтому превью тоже показывает заглушку —
+// картинку берём из assets/sprites/<id>.png (рядом всегда есть RTS-сервер).
+const BLANK_BY_KIND = { unit: 'blank-unit', building: 'blank-building', resource: 'blank-ore' };
 
-function drawPreview(canvas, def, isBuilding) {
+function drawPreview(canvas, def, kind) {
   const ctx = canvas.getContext('2d');
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   // свой спрайт из библиотеки (PNG / лист с кадрами)
@@ -29,13 +50,19 @@ function drawPreview(canvas, def, isBuilding) {
       const f = frames[Math.min(Math.max(0, def.customFrame || 0), frames.length - 1)];
       const px = (def.pivotX != null) ? def.pivotX : 0.5;
       const py = (def.pivotY != null) ? def.pivotY : 0.5;
-      // вписываем кадр в превью (абсолютный размер в px на экран не показываем —
-      // важно только соотношение сторон и пивот)
-      const fit = Math.min(canvas.width / f.w, canvas.height / f.h, 1);
-      const dw = f.w * fit, dh = f.h * fit;
+      // если ВКЛЮЧЁН форс-размер — рисуем в РЕАЛЬНОМ масштабе (1 px канваса = 1 px игры,
+      // с ограничением по канвасу); иначе просто вписываем кадр в превью
+      const forced = def.spriteSizeForced ? Number(def.spriteSize) : 0;
+      let s;
+      if (isFinite(forced) && forced > 0) {
+        s = Math.min(forced / Math.max(f.w, f.h), (canvas.width - 8) / f.w, (canvas.height - 8) / f.h);
+      } else {
+        s = Math.min(canvas.width / f.w, canvas.height / f.h, 1);
+      }
+      const dw = f.w * s, dh = f.h * s;
       // пивот: точка (px, py) кадра оказывается в центре превью — как позиция юнита в игре
       ctx.save();
-      ctx.imageSmoothingEnabled = fit < 1;
+      ctx.imageSmoothingEnabled = s < 1;
       ctx.drawImage(img, f.x, f.y, f.w, f.h, canvas.width / 2 - px * dw, canvas.height / 2 - py * dh, dw, dh);
       // крестик в центре = точка привязки (пивот)
       ctx.strokeStyle = 'rgba(255,60,60,0.9)'; ctx.lineWidth = 1;
@@ -54,26 +81,34 @@ function drawPreview(canvas, def, isBuilding) {
     ctx.fillText('откройте через RTS.exe', canvas.width / 2, canvas.height / 2 + 14);
     return;
   }
-  ctx.save();
-  ctx.imageSmoothingEnabled = false;
-  // центрируем и увеличиваем спрайт в 2 раза
-  if (isBuilding) {
-    const sizes = { townhall: [76, 76], barracks: [64, 64], tower: [48, 62], wall: [44, 44] };
-    const [w, h] = sizes[def.sprite] || [64, 64];
-    ctx.translate((canvas.width - w * 2) / 2, (canvas.height - h * 2) / 2);
-    ctx.scale(2, 2);
-    drawBuildingSprite(ctx, def.sprite);
-  } else {
-    ctx.translate((canvas.width - 24 * 3) / 2, (canvas.height - 26 * 3) / 2);
-    ctx.scale(3, 3);
-    drawPersonSprite(ctx, def.sprite);
-  }
-  ctx.restore();
+  // заглушка: рисуем PNG-заглушку нужного типа. Форс-размер — в реальном масштабе,
+  // иначе вписываем в превью
+  const img = new Image();
+  img.onload = () => {
+    ctx.imageSmoothingEnabled = false;
+    const forced = def.spriteSizeForced ? Number(def.spriteSize) : 0;
+    let s;
+    if (isFinite(forced) && forced > 0) {
+      s = Math.min(forced / Math.max(img.width, img.height), (canvas.width - 8) / img.width, (canvas.height - 8) / img.height);
+    } else {
+      s = Math.min(canvas.width / img.width, canvas.height / img.height, 0.75);
+    }
+    const dw = img.width * s, dh = img.height * s;
+    ctx.drawImage(img, (canvas.width - dw) / 2, (canvas.height - dh) / 2, dw, dh);
+  };
+  img.onerror = () => {
+    ctx.fillStyle = '#48576e'; ctx.font = '11px "Pixelify Sans", sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText('нет заглушки', canvas.width / 2, canvas.height / 2);
+  };
+  img.src = spriteAssetPath(BLANK_BY_KIND[kind] || 'blank-unit');
 }
 
-// блок «свой спрайт» для карточки юнита/постройки
-function customSpriteHTML(def, isBuilding) {
-  const opts = '<option value=""' + (!def.customSprite ? ' selected' : '') + '>— игровой (процедурный) —</option>' +
+// блок «свой спрайт» для карточки юнита/постройки/ресурса.
+// kind: 'unit' | 'building' | 'resource' — определяет заглушку по умолчанию
+function customSpriteHTML(def, kind) {
+  const isBuilding = kind === 'building';
+  const blankName = BLANK_BY_KIND[kind] || 'blank-unit';
+  const opts = '<option value=""' + (!def.customSprite ? ' selected' : '') + '>— заглушка игры (' + blankName + ') —</option>' +
     Object.entries(sprites).map(([id, s]) =>
       '<option value="' + id + '"' + (def.customSprite === id ? ' selected' : '') + '>' +
       s.name + ((s.frames && s.frames.length > 1) ? ' (' + s.frames.length + ' кадров)' : '') + '</option>').join('');
@@ -84,108 +119,37 @@ function customSpriteHTML(def, isBuilding) {
       spr.frames.map((f, i) => '<option value="' + i + '"' + ((def.customFrame || 0) === i ? ' selected' : '') + '>Кадр ' + (i + 1) + ' (' + f.w + '×' + f.h + ')</option>').join('') +
       '</select></div>';
   }
-  // внешний вид спрайта — отдельно от игрового размера (⭕ Радиус / 📐 Размер выше):
-  // АБСОЛЮТНЫЙ размер картинки в пикселях игры и точка привязки (пивот).
-  // Одинаковое число у разных юнитов/построек = одинаковый размер спрайта в игре.
+  // РАЗМЕР СПРАЙТА: по умолчанию размер = ЧИСЛО ПИКСЕЛЕЙ спрайта (пиксельная
+  // мерка, едино для всех спрайтов). Форс-размер — ВРЕМЕННЫЙ инструмент (пока
+  // художники не исправят спрайт): включается отдельным ФЛАГОМ, и только тогда
+  // поле px активно. Игровой размер коллизий/выбора — в «⚙ Механики и цифры».
+  const forcedOn = !!def.spriteSizeForced;
+  const sizeField =
+    '<div class="field"><label><input type="checkbox" data-f="spriteSizeForced"' + (forcedOn ? ' checked' : '') + '> 🔍 Включить форс-размер спрайта</label>' +
+    '<div class="hint-note">Выключено (по умолчанию) — размер берётся из числа пикселей спрайта.</div>' +
+    '<input type="number" step="2" min="0" placeholder="px по длинной стороне" value="' + (def.spriteSize != null && def.spriteSize > 0 ? def.spriteSize : '') + '" data-bind="spriteSize"' + (forcedOn ? '' : ' disabled') + '></div>';
+  // пивот — точка привязки спрайта к позиции (крестик на превью).
+  // X и Y — одна строка на две колонки; расшифровка 0/0.5/1 — в подсказке label
   let lookField = '';
   if (def.customSprite) {
-    const defSize = isBuilding ? 56 : 26; // как у процедурных спрайтов игры
     lookField =
-      fieldNum('🔍 Размер спрайта (px по длинной стороне)', def.spriteSize != null ? def.spriteSize : defSize, 'spriteSize', 2) +
-      '<div class="field"><label>📍 Пивот X (0=лево, 0.5=центр, 1=право)</label>' +
-        '<input type="number" step="0.05" min="0" max="1" value="' + (def.pivotX != null ? def.pivotX : 0.5) + '" data-bind="pivotX"></div>' +
-      '<div class="field"><label>📍 Пивот Y (0=верх, 0.5=центр, 1=низ)</label>' +
-        '<input type="number" step="0.05" min="0" max="1" value="' + (def.pivotY != null ? def.pivotY : 0.5) + '" data-bind="pivotY"></div>';
+      '<div class="pivot-row">' +
+        '<div class="field"><label title="0 = лево, 0.5 = центр, 1 = право">📍 Пивот X</label>' +
+          '<input type="number" step="0.05" min="0" max="1" value="' + (def.pivotX != null ? def.pivotX : 0.5) + '" data-bind="pivotX"></div>' +
+        '<div class="field"><label title="0 = верх, 0.5 = центр, 1 = низ">📍 Пивот Y</label>' +
+          '<input type="number" step="0.05" min="0" max="1" value="' + (def.pivotY != null ? def.pivotY : 0.5) + '" data-bind="pivotY"></div>' +
+      '</div>';
   }
   return '<div class="custom-box"><div class="fields">' +
     '<div class="field"><label>🖼 Свой спрайт (PNG / спрайт-лист)</label><select data-f="customSprite">' + opts + '</select></div>' +
-    frameField + lookField +
+    frameField + sizeField + lookField +
     '<div class="field"><label>Загрузить новый</label><div class="up-btns">' +
       '<button class="btn" data-up="png" title="Обычная PNG-картинка — один кадр на всё изображение">＋ PNG…</button>' +
       '<button class="btn" data-up="sheet" title="PNG-лист с несколькими кадрами — откроется разметка">＋ Лист…</button>' +
     '</div></div>' +
   '</div>' +
-  (def.customSprite ? '<div class="hint-note">⭕ Радиус / 📐 Размер — игровой размер (коллизии, выбор); 🔍 размер спрайта (px) и 📍 пивот меняют только внешний вид картинки. Поставьте всем одинаковый размер — все спрайты будут одного размера. Крестик на превью — точка привязки к позиции.</div>' : '') +
+  '<div class="hint-note">🔍 Размер по умолчанию = число пикселей спрайта (единая мерка для всех). Форс-размер — временная мера: включите флаг и задайте px по длинной стороне. ⭕ Радиус / 📐 Размер (в «⚙ Механики и цифры») — игровой размер коллизий и выбора, на картинку не влияет. 📍 Пивот — точка привязки (крестик на превью).</div>' +
   '</div>';
-}
-
-function drawBuildingSprite(ctx, sprite) {
-  if (sprite === 'townhall' || sprite === 'barracks') return drawHouse(ctx, sprite === 'townhall');
-  if (sprite === 'tower') return drawTower(ctx);
-  return drawWall(ctx);
-}
-
-function drawHouse(ctx, isTH) {
-  const w = isTH ? 76 : 64, h = isTH ? 76 : 64;
-  const roofTop = isTH ? 16 : 2;
-  if (isTH) { // флагшток + флаг
-    ctx.strokeStyle = '#48576e'; ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.moveTo(w / 2, 0); ctx.lineTo(w / 2, roofTop + 4); ctx.stroke();
-    ctx.fillStyle = TEAM_COLOR;
-    ctx.beginPath(); ctx.moveTo(w / 2, 1); ctx.lineTo(w / 2 + 16, 6); ctx.lineTo(w / 2, 11); ctx.fill();
-  }
-  ctx.fillStyle = TEAM_COLOR; // крыша
-  ctx.beginPath(); ctx.moveTo(w * 0.02, h * 0.45); ctx.lineTo(w * 0.98, h * 0.45); ctx.lineTo(w / 2, roofTop); ctx.fill();
-  ctx.fillStyle = '#faeada'; // стены
-  ctx.fillRect(w * 0.12, h * 0.45, w * 0.76, h * 0.55);
-  ctx.strokeStyle = '#48576e'; ctx.lineWidth = 2;
-  ctx.strokeRect(w * 0.12, h * 0.45, w * 0.76, h * 0.55);
-  ctx.fillStyle = '#b5502f'; // дверь
-  ctx.fillRect(w * 0.42, h * 0.68, w * 0.16, h * 0.32);
-  ctx.fillStyle = '#bce9f5'; // окна
-  ctx.fillRect(w * 0.2, h * 0.55, w * 0.14, h * 0.14);
-  ctx.fillRect(w * 0.66, h * 0.55, w * 0.14, h * 0.14);
-}
-
-function drawTower(ctx) {
-  ctx.fillStyle = '#93b6c7'; ctx.fillRect(12, 16, 24, 44);
-  ctx.strokeStyle = '#48576e'; ctx.lineWidth = 2; ctx.strokeRect(12, 16, 24, 44);
-  ctx.fillStyle = TEAM_COLOR; ctx.fillRect(8, 12, 32, 8);
-  ctx.fillStyle = '#93b6c7';
-  ctx.fillRect(8, 4, 6, 8); ctx.fillRect(21, 4, 6, 8); ctx.fillRect(34, 4, 6, 8);
-  ctx.strokeStyle = '#48576e'; ctx.lineWidth = 1;
-  ctx.strokeRect(8, 4, 6, 8); ctx.strokeRect(21, 4, 6, 8); ctx.strokeRect(34, 4, 6, 8);
-  ctx.fillStyle = '#1f1c1e';
-  ctx.fillRect(22, 26, 4, 10); ctx.fillRect(22, 44, 4, 10);
-}
-
-function drawWall(ctx) {
-  ctx.fillStyle = '#93b6c7'; ctx.fillRect(2, 12, 40, 30);
-  ctx.fillStyle = TEAM_COLOR;
-  ctx.fillRect(2, 4, 8, 8); ctx.fillRect(18, 4, 8, 8); ctx.fillRect(34, 4, 8, 8);
-  ctx.strokeStyle = '#567b8c'; ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.moveTo(2, 22); ctx.lineTo(42, 22); ctx.moveTo(2, 32); ctx.lineTo(42, 32);
-  ctx.moveTo(12, 12); ctx.lineTo(12, 22); ctx.moveTo(28, 12); ctx.lineTo(28, 22);
-  ctx.moveTo(20, 22); ctx.lineTo(20, 32); ctx.moveTo(34, 22); ctx.lineTo(34, 32);
-  ctx.moveTo(10, 32); ctx.lineTo(10, 42); ctx.moveTo(26, 32); ctx.lineTo(26, 42);
-  ctx.stroke();
-  ctx.strokeStyle = '#48576e'; ctx.lineWidth = 2; ctx.strokeRect(2, 12, 40, 30);
-}
-
-function drawPersonSprite(ctx, art) {
-  const tc = TEAM_COLOR, skin = '#faeada';
-  ctx.fillStyle = '#48576e';
-  ctx.fillRect(7, 18, 3, 7); ctx.fillRect(12, 18, 3, 7);
-  ctx.fillStyle = tc;
-  ctx.beginPath(); ctx.roundRect(5, 9, 12, 10, 2); ctx.fill();
-  if (art === 'worker') {
-    ctx.fillStyle = skin; ctx.beginPath(); ctx.arc(11, 5, 4, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#a8a852'; // соломенная шляпа
-    ctx.fillRect(6, 1, 10, 2); ctx.fillRect(8, 0, 6, 2);
-    ctx.strokeStyle = '#944815'; ctx.lineWidth = 2; // кирка
-    ctx.beginPath(); ctx.moveTo(18, 6); ctx.lineTo(20, 17); ctx.stroke();
-    ctx.strokeStyle = '#93b6c7';
-    ctx.beginPath(); ctx.moveTo(16, 5); ctx.lineTo(21, 8); ctx.stroke();
-  } else {
-    ctx.fillStyle = '#93b6c7'; ctx.beginPath(); ctx.arc(11, 4, 4.5, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = skin; ctx.beginPath(); ctx.arc(11, 7, 2.5, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = tc; ctx.beginPath(); ctx.arc(11, 0, 1.5, 0, Math.PI * 2); ctx.fill();
-    ctx.strokeStyle = '#f2fffc'; ctx.lineWidth = 2; // меч
-    ctx.beginPath(); ctx.moveTo(19, 3); ctx.lineTo(19, 15); ctx.stroke();
-    ctx.strokeStyle = '#944815';
-    ctx.beginPath(); ctx.moveTo(17, 13); ctx.lineTo(21, 13); ctx.stroke();
-  }
 }
 
 // ---------------- helpers ----------------
@@ -213,6 +177,21 @@ function fieldNum(label, value, onInput, step) {
     '<input type="number" step="' + (step || 1) + '" value="' + value + '" data-bind="' + onInput + '"></div>';
 }
 
+// ---------------- вкладки внутри карточек ----------------
+// карточка делится на две части: «Механики и цифры» (все параметры) и
+// «Внешний вид» (свой спрайт и его размер/пивот). Состояние вкладок
+// запоминается между перерисовками render().
+const cardTabState = {};
+function cardTabHTML(type, key, mechHTML, lookHTML) {
+  const t = cardTabState[type + ':' + key] || 'mech';
+  return '<div class="card-tabs">' +
+    '<button type="button" class="cardtab' + (t === 'mech' ? ' active' : '') + '" data-cardtab="mech">⚙ Механики и цифры</button>' +
+    '<button type="button" class="cardtab' + (t === 'look' ? ' active' : '') + '" data-cardtab="look">🎨 Внешний вид</button>' +
+  '</div>' +
+  '<div class="card-tabpage' + (t === 'mech' ? '' : ' hidden') + '">' + mechHTML + '</div>' +
+  '<div class="card-tabpage' + (t === 'look' ? '' : ' hidden') + '">' + lookHTML + '</div>';
+}
+
 // ---------------- постройки ----------------
 function buildingCardHTML(key, def) {
   const locked = RTS_REQUIRED_BUILDINGS.includes(key);
@@ -230,6 +209,36 @@ function buildingCardHTML(key, def) {
     return '<label><input type="checkbox" data-produces="' + u + '"' + checked + '> ' + ud.icon + ' ' + ud.name + '</label>';
   }).join('') || '<span class="empty-note">нет юнитов</span>';
 
+  // вкладка «Механики и цифры»: все игровые параметры постройки
+  const mechHTML =
+    '<div class="fields">' +
+      '<div class="field"><label>Требуется построить сначала</label>' +
+        '<select data-f="prereq">' + prereqOptions + '</select></div>' +
+      fieldNum('💰 Цена', def.cost, 'cost') +
+      fieldNum('⏱ Время постройки (сек)', def.buildTime, 'buildTime') +
+      fieldNum('❤ Здоровье', def.hp, 'hp') +
+      fieldNum('📐 Размер', def.size, 'size') +
+      '<div class="field wide check-field">' +
+        '<input type="checkbox" id="atk_' + key + '"' + (def.canAttack ? ' checked' : '') + ' data-f="canAttack">' +
+        '<label for="atk_' + key + '">Может атаковать</label>' +
+      '</div>' +
+    '</div>' +
+    '<div class="attack-box' + (def.canAttack ? '' : ' hidden') + '">' +
+      '<div class="fields">' +
+        '<div class="field"><label>Тип атаки</label><select data-a="type">' +
+          '<option value="melee"' + (atk.type === 'melee' ? ' selected' : '') + '>Ближний</option>' +
+          '<option value="ranged"' + (atk.type === 'ranged' ? ' selected' : '') + '>Дальний</option>' +
+        '</select></div>' +
+        fieldNum('💥 Урон', atk.damage, 'damage') +
+        fieldNum('🎯 Дальность', atk.range, 'range') +
+        fieldNum('⏳ Перезарядка (сек)', atk.cooldown, 'cooldown', 0.1) +
+      '</div>' +
+    '</div>' +
+    '<div class="produces-box" style="margin-top:6px"><div class="pl">🏭 Производит юнитов:</div>' + produces + '</div>';
+
+  // вкладка «Внешний вид»: только кастомный спрайт (процедурного спрайта больше нет)
+  const lookHTML = customSpriteHTML(def, 'building');
+
   return '<div class="card' + (locked ? ' card-locked' : '') + '" data-key="' + key + '" data-type="building">' +
     '<div class="card-left">' +
       '<canvas class="preview" width="120" height="120"></canvas>' +
@@ -242,38 +251,7 @@ function buildingCardHTML(key, def) {
         (locked ? '<span title="Эта постройка нужна игре — её нельзя удалить">🔒</span>'
                 : '<button class="btn-danger" data-del title="Удалить постройку">🗑</button>') +
       '</div>' +
-      '<div class="fields">' +
-        '<div class="field"><label>Спрайт (внешний вид)</label>' +
-          '<select data-f="sprite">' +
-            '<option value="townhall"' + (def.sprite === 'townhall' ? ' selected' : '') + '>🏰 Дом с флагом (как ратуша)</option>' +
-            '<option value="barracks"' + (def.sprite === 'barracks' ? ' selected' : '') + '>🏠 Дом</option>' +
-            '<option value="tower"' + (def.sprite === 'tower' ? ' selected' : '') + '>🗼 Башня</option>' +
-            '<option value="wall"' + (def.sprite === 'wall' ? ' selected' : '') + '>🧱 Стена</option>' +
-          '</select></div>' +
-        '<div class="field"><label>Требуется построить сначала</label>' +
-          '<select data-f="prereq">' + prereqOptions + '</select></div>' +
-        fieldNum('💰 Цена', def.cost, 'cost') +
-        fieldNum('⏱ Время постройки (сек)', def.buildTime, 'buildTime') +
-        fieldNum('❤ Здоровье', def.hp, 'hp') +
-        fieldNum('📐 Размер', def.size, 'size') +
-        '<div class="field wide check-field">' +
-          '<input type="checkbox" id="atk_' + key + '"' + (def.canAttack ? ' checked' : '') + ' data-f="canAttack">' +
-          '<label for="atk_' + key + '">Может атаковать</label>' +
-        '</div>' +
-      '</div>' +
-      '<div class="attack-box"' + (def.canAttack ? '' : ' hidden') + '>' +
-        '<div class="fields">' +
-          '<div class="field"><label>Тип атаки</label><select data-a="type">' +
-            '<option value="melee"' + (atk.type === 'melee' ? ' selected' : '') + '>Ближний</option>' +
-            '<option value="ranged"' + (atk.type === 'ranged' ? ' selected' : '') + '>Дальний</option>' +
-          '</select></div>' +
-          fieldNum('💥 Урон', atk.damage, 'damage') +
-          fieldNum('🎯 Дальность', atk.range, 'range') +
-          fieldNum('⏳ Перезарядка (сек)', atk.cooldown, 'cooldown', 0.1) +
-        '</div>' +
-      '</div>' +
-      '<div class="produces-box" style="margin-top:6px"><div class="pl">🏭 Производит юнитов:</div>' + produces + '</div>' +
-      customSpriteHTML(def, true) +
+      cardTabHTML('building', key, mechHTML, lookHTML) +
       (locked ? '<div class="warn-note">Ключевая постройка: сдача золота, её потеря = поражение. Удаление и смена id заблокированы.</div>' : '') +
     '</div>' +
   '</div>';
@@ -285,6 +263,33 @@ function unitCardHTML(key, def) {
   // кто производит юнита — видно только на карточках построек (галочки «производит»)
   const hasProducer = Object.values(content.buildings)
     .some(b => (b.produces || []).includes(key));
+
+  // вкладка «Механики и цифры»: все боевые/экономические параметры юнита
+  const mechHTML =
+    '<div class="fields">' +
+      '<div class="field"><label>🗡 Тип атаки</label><select data-f="attackType">' +
+        '<option value="melee"' + (def.attackType === 'melee' ? ' selected' : '') + '>Ближний бой</option>' +
+        '<option value="ranged"' + (def.attackType === 'ranged' ? ' selected' : '') + '>Дальний бой</option>' +
+      '</select></div>' +
+      '<div class="field wide check-field">' +
+        '<input type="checkbox" id="wk_' + key + '"' + (def.isWorker ? ' checked' : '') + ' data-f="isWorker">' +
+        '<label for="wk_' + key + '">👷 Рабочий (добывает золото и строит здания)</label>' +
+      '</div>' +
+      fieldNum('💥 Урон', def.damage, 'damage') +
+      fieldNum('❤ Здоровье', def.hp, 'hp') +
+      fieldNum('🏃 Скорость', def.speed, 'speed') +
+      fieldNum('🎯 Макс. дальность атаки', def.range, 'range') +
+      fieldNum('⭕ Радиус (размер)', def.radius, 'radius', 0.5) +
+      fieldNum('💰 Цена', def.cost, 'cost') +
+      fieldNum('⏱ Время обучения (сек)', def.trainTime, 'trainTime') +
+    '</div>';
+
+  // вкладка «Внешний вид»: кастомный спрайт, размер/пивот, ориентация
+  const lookHTML = customSpriteHTML(def, 'unit') +
+    '<div class="field wide check-field">' +
+      '<input type="checkbox" id="fl_' + key + '"' + (def.spriteFacesLeft ? ' checked' : '') + ' data-f="spriteFacesLeft">' +
+      '<label for="fl_' + key + '" title="Если картинка юнита нарисована смотрющей ВЛЕВО — отметьте, и разворот при ходьбе будет наоборот">🪞 Спрайт изначально смотрит влево (разворот наоборот)</label>' +
+    '</div>';
 
   return '<div class="card' + (locked ? ' card-locked' : '') + '" data-key="' + key + '" data-type="unit">' +
     '<div class="card-left">' +
@@ -298,33 +303,7 @@ function unitCardHTML(key, def) {
         (locked ? '<span title="Эти юниты нужны игре — их нельзя удалить">🔒</span>'
                 : '<button class="btn-danger" data-del title="Удалить юнита">🗑</button>') +
       '</div>' +
-      '<div class="fields">' +
-        '<div class="field"><label>Спрайт (внешний вид)</label>' +
-          '<select data-f="sprite">' +
-            '<option value="worker"' + (def.sprite === 'worker' ? ' selected' : '') + '>👷 Рабочий (шляпа, кирка)</option>' +
-            '<option value="warrior"' + (def.sprite === 'warrior' ? ' selected' : '') + '>⚔️ Воин (шлем, меч)</option>' +
-          '</select></div>' +
-        '<div class="field"><label>🗡 Тип атаки</label><select data-f="attackType">' +
-          '<option value="melee"' + (def.attackType === 'melee' ? ' selected' : '') + '>Ближний бой</option>' +
-          '<option value="ranged"' + (def.attackType === 'ranged' ? ' selected' : '') + '>Дальний бой</option>' +
-        '</select></div>' +
-        '<div class="field wide check-field">' +
-          '<input type="checkbox" id="wk_' + key + '"' + (def.isWorker ? ' checked' : '') + ' data-f="isWorker">' +
-          '<label for="wk_' + key + '">👷 Рабочий (добывает золото и строит здания)</label>' +
-        '</div>' +
-        '<div class="field wide check-field">' +
-          '<input type="checkbox" id="fl_' + key + '"' + (def.spriteFacesLeft ? ' checked' : '') + ' data-f="spriteFacesLeft">' +
-          '<label for="fl_' + key + '" title="Если картинка юнита нарисована смотрющей ВЛЕВО — отметьте, и разворот при ходьбе будет наоборот">🪞 Спрайт изначально смотрит влево (разворот наоборот)</label>' +
-        '</div>' +
-        fieldNum('💥 Урон', def.damage, 'damage') +
-        fieldNum('❤ Здоровье', def.hp, 'hp') +
-        fieldNum('🏃 Скорость', def.speed, 'speed') +
-        fieldNum('🎯 Макс. дальность атаки', def.range, 'range') +
-        fieldNum('⭕ Радиус (размер)', def.radius, 'radius', 0.5) +
-        fieldNum('💰 Цена', def.cost, 'cost') +
-        fieldNum('⏱ Время обучения (сек)', def.trainTime, 'trainTime') +
-      '</div>' +
-      customSpriteHTML(def, false) +
+      cardTabHTML('unit', key, mechHTML, lookHTML) +
       (def.attackType === 'ranged' && (def.range || 0) < 60 ? '<div class="warn-note">⚠ Дальность мала (' + def.range + ') — стрелок будет бить «в упор». Поставьте хотя бы 120–200.</div>' : '') +
       (hasProducer ? '' : '<div class="warn-note">⚠ Ни одна постройка не производит этого юнита — отметьте его галочкой «производит» на карточке нужной постройки, иначе в игре он будет недоступен.</div>') +
       (locked ? '<div class="warn-note">Этот юнит нужен игровому процессу (стартовый юнит / волны врагов) — удаление заблокировано.</div>' : '') +
@@ -333,45 +312,6 @@ function unitCardHTML(key, def) {
 }
 
 // ---------------- ресурсы ----------------
-// превью ресурса на карточке: свой спрайт — через drawPreview, иначе рисуем
-// миниатюру генерации (лес / одна жила / кучка жил)
-function drawResourcePreview(canvas, def) {
-  if (def.customSprite) { drawPreview(canvas, def, false); return; } // свой спрайт (в т.ч. «нет картинки»)
-  const ctx = canvas.getContext('2d');
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-  const cx = canvas.width / 2, cy = canvas.height / 2;
-  if ((def.gen || 'scatter') === 'forest') {
-    // мини-лес: несколько деревьев
-    const spots = [[-28, 14], [0, -14], [26, 10], [-12, -2], [14, 26], [34, -20], [-34, -18]];
-    for (const [dx, dy] of spots) {
-      ctx.fillStyle = '#944815';
-      ctx.fillRect(cx + dx - 2, cy + dy + 4, 4, 8);
-      ctx.fillStyle = '#505c47';
-      ctx.beginPath(); ctx.arc(cx + dx, cy + dy, 9, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = '#75824a';
-      ctx.beginPath(); ctx.arc(cx + dx - 4, cy + dy + 2, 5, 0, Math.PI * 2); ctx.fill();
-      ctx.beginPath(); ctx.arc(cx + dx + 4, cy + dy + 2, 5, 0, Math.PI * 2); ctx.fill();
-    }
-  } else if ((def.gen || 'scatter') === 'cluster') {
-    // кучка источников (2–11 штук рядом)
-    const spots = [[-20, -12], [14, -18], [-2, 6], [24, 10], [-24, 18], [8, 30], [-8, -30]];
-    for (const [dx, dy] of spots) {
-      ctx.fillStyle = '#e8ab48';
-      ctx.beginPath(); ctx.arc(cx + dx, cy + dy, 9, 0, Math.PI * 2); ctx.fill();
-      ctx.strokeStyle = '#944815'; ctx.lineWidth = 2;
-      ctx.beginPath(); ctx.arc(cx + dx, cy + dy, 9, 0, Math.PI * 2); ctx.stroke();
-    }
-  } else {
-    // одна жила
-    ctx.fillStyle = '#e8ab48';
-    ctx.beginPath(); ctx.arc(cx, cy, 16, 0, Math.PI * 2); ctx.fill();
-    ctx.strokeStyle = '#944815'; ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.arc(cx, cy, 16, 0, Math.PI * 2); ctx.stroke();
-    ctx.fillStyle = '#944815'; ctx.font = 'bold 10px "Pixelify Sans", sans-serif'; ctx.textAlign = 'center';
-    ctx.fillText(String(def.amount || 0), cx, cy + 4);
-  }
-}
-
 function resourceCardHTML(key, def) {
   const gen = def.gen || 'scatter';
   const countLabel = gen === 'forest' ? '🔢 Частотность (кластеров леса на карте)'
@@ -380,6 +320,30 @@ function resourceCardHTML(key, def) {
   const genNote = gen === 'forest' ? 'Деревья — декор: кластерами, как лес в стандартной карте (не добываются).'
     : gen === 'cluster' ? 'Источники появляются кучками: от 2 до 11 штук рядом друг с другом.'
     : 'Одиночные источники, расставленные по карте случайно.';
+  const mechHTML =
+    '<div class="fields">' +
+      '<div class="field"><label>🌍 Вид генерации</label><select data-f="gen">' +
+        '<option value="forest"' + (gen === 'forest' ? ' selected' : '') + '>🌲 Лес (кластеры деревьев, декор)</option>' +
+        '<option value="scatter"' + (gen === 'scatter' ? ' selected' : '') + '>💰 Разбросано (как золото сейчас)</option>' +
+        '<option value="cluster"' + (gen === 'cluster' ? ' selected' : '') + '>🪙 Группами по 2–11 штук (как золото, но кучками)</option>' +
+      '</select></div>' +
+      fieldNum(countLabel, def.count, 'count') +
+      (gen !== 'forest'
+        ? fieldNum('💰 Золота в источнике', def.amount, 'amount') +
+          '<div class="field"><label>🔢 Отображение количества</label><select data-f="showAmount">' +
+            '<option value="always"' + ((def.showAmount || 'always') === 'always' ? ' selected' : '') + '>Всегда (тёмная подложка под источником)</option>' +
+            '<option value="hover"' + (def.showAmount === 'hover' ? ' selected' : '') + '>Только при наведении мыши</option>' +
+          '</select></div>' +
+          (gen === 'scatter'
+            ? '<div class="field wide check-field">' +
+                '<input type="checkbox" id="nb_' + key + '"' + (def.nearBase ? ' checked' : '') + ' data-f="nearBase">' +
+                '<label for="nb_' + key + '" title="Как богатая жила: первый источник появится рядом с ратушей игрока">Первый источник рядом с базой</label>' +
+              '</div>'
+            : '')
+        : '') +
+    '</div>' +
+    '<div class="hint-note">' + genNote + ' Свой спрайт меняет вид источника на карте; размер постоянный на весь срок жизни источника.</div>';
+  const lookHTML = customSpriteHTML(def, 'resource');
   return '<div class="card" data-key="' + key + '" data-type="resource">' +
     '<div class="card-left">' +
       '<canvas class="preview" width="120" height="120"></canvas>' +
@@ -391,29 +355,7 @@ function resourceCardHTML(key, def) {
         '<input class="name-input" data-f="name" value="' + def.name + '" placeholder="Название">' +
         '<button class="btn-danger" data-del title="Удалить ресурс">🗑</button>' +
       '</div>' +
-      '<div class="fields">' +
-        '<div class="field"><label>🌍 Вид генерации</label><select data-f="gen">' +
-          '<option value="forest"' + (gen === 'forest' ? ' selected' : '') + '>🌲 Лес (кластеры деревьев, декор)</option>' +
-          '<option value="scatter"' + (gen === 'scatter' ? ' selected' : '') + '>💰 Разбросано (как золото сейчас)</option>' +
-          '<option value="cluster"' + (gen === 'cluster' ? ' selected' : '') + '>🪙 Группами по 2–11 штук (как золото, но кучками)</option>' +
-        '</select></div>' +
-        fieldNum(countLabel, def.count, 'count') +
-        (gen !== 'forest'
-          ? fieldNum('💰 Золота в источнике', def.amount, 'amount') +
-            '<div class="field"><label>🔢 Отображение количества</label><select data-f="showAmount">' +
-              '<option value="always"' + ((def.showAmount || 'always') === 'always' ? ' selected' : '') + '>Всегда (тёмная подложка под источником)</option>' +
-              '<option value="hover"' + (def.showAmount === 'hover' ? ' selected' : '') + '>Только при наведении мыши</option>' +
-            '</select></div>' +
-            (gen === 'scatter'
-              ? '<div class="field wide check-field">' +
-                  '<input type="checkbox" id="nb_' + key + '"' + (def.nearBase ? ' checked' : '') + ' data-f="nearBase">' +
-                  '<label for="nb_' + key + '" title="Как богатая жила: первый источник появится рядом с ратушей игрока">Первый источник рядом с базой</label>' +
-                '</div>'
-              : '')
-          : '') +
-      '</div>' +
-      '<div class="hint-note">' + genNote + ' Свой спрайт меняет вид источника на карте; он ужимается по мере добычи золота (вариация по остатку).</div>' +
-      customSpriteHTML(def, false) +
+      cardTabHTML('resource', key, mechHTML, lookHTML) +
     '</div>' +
   '</div>';
 }
@@ -435,18 +377,313 @@ function render() {
     redrawCardPreview(card);
   }
   renderSpriteLibrary();
+  renderMapLayers();
+  renderTileCards();
 }
 
-// превью карточки по её типу (юнит / постройка / ресурс)
+// ------- 🌫 Слои генерации земли (общий модуль mapgen.js) -------
+// Состояние живёт в content.mapgen (сохраняется в rts_content.json — игра
+// рисует землю тем же кодом с тем же сидом). Превью — детерминированно.
+let _mgPreviewTimer = null;
+
+function ensureMapgen() {
+  if (!content.mapgen) content.mapgen = rtsMapSanitize({});
+  return content.mapgen;
+}
+
+function mapLayerHTML(L, i) {
+  const tileOpts = RTS_TERRAINS.map(t =>
+    '<option value="' + t.id + '"' + (t.id === L.tile ? ' selected' : '') + '>' + t.name + '</option>').join('');
+  const kinds = [['value', 'крупные пятна (value)'], ['fbm', 'изломанная дробь (fbm)'], ['ridge', 'прожилки (ridge)']]
+    .map(([k, lab]) => '<option value="' + k + '"' + (k === L.kind ? ' selected' : '') + '>' + lab + '</option>').join('');
+  return '<div class="maplayer-row">' +
+    '<span class="mg-num">' + (i + 1) + '</span>' +
+    '<select data-mgl="tile" data-i="' + i + '">' + tileOpts + '</select>' +
+    '<select data-mgl="kind" data-i="' + i + '">' + kinds + '</select>' +
+    '<label>частота <input type="number" data-mgl="freq" data-i="' + i + '" value="' + L.freq + '" step="0.005" min="0.005" max="0.5"></label>' +
+    '<label>порог <input type="number" data-mgl="lo" data-i="' + i + '" value="' + L.lo + '" step="0.01" min="0" max="1"></label>' +
+    '<button class="btn tiny" data-mgl-del="' + i + '" title="Удалить слой">🗑</button>' +
+    '</div>';
+}
+
+function renderMapLayers() {
+  const box = $('#mapLayerList');
+  if (!box) return; // панель ещё не в DOM
+  const mg = ensureMapgen();
+  // базовый тайл + дизеринг
+  const baseSel = $('#mapBaseTile');
+  if (baseSel) {
+    baseSel.innerHTML = RTS_TERRAINS.map(t =>
+      '<option value="' + t.id + '"' + (t.id === mg.baseTile ? ' selected' : '') + '>' + t.name + '</option>').join('');
+  }
+  const dith = $('#mapDither');
+  if (dith) dith.checked = mg.dither !== false;
+  const seedEl = $('#mapSeed');
+  if (seedEl && document.activeElement !== seedEl) seedEl.value = mg.seed || 1;
+  // слои по порядку
+  box.innerHTML = mg.layers.map(mapLayerHTML).join('') ||
+    '<div class="empty-note">Слоёв нет — вся карта будет базовым тайлом.</div>';
+  // оверлеи
+  const ov = $('#mapOverlayBox');
+  if (ov) {
+    ov.innerHTML = '<label class="ov-chance">вероятность оверлея: ' +
+      '<input type="range" data-mgov="chance" min="0" max="100" value="' + Math.round((mg.overlays.chance || 0) * 100) + '">' +
+      ' <b data-mgov-chanceval>' + Math.round((mg.overlays.chance || 0) * 100) + '%</b></label>' +
+      RTS_OVERLAYS.map(t => '<label><input type="checkbox" data-mgov-type="' + t.id + '"' +
+        ((mg.overlays.types || []).includes(t.id) ? ' checked' : '') + '> ' + t.name + '</label>').join('');
+  }
+}
+
+// перерисовать превью карты по текущим настройкам и сиду
+function updateMapPreview() {
+  const cv = $('#mapPreview');
+  if (!cv) return;
+  const mg = ensureMapgen();
+  const grid = rtsMapGridFor(4800, 1600);
+  const src = rtsMapCreateCanvas(mg, mg.seed || 1, grid.cols, grid.rows);
+  cv.width = src.width;
+  cv.height = src.height;
+  cv.getContext('2d').drawImage(src, 0, 0);
+}
+function scheduleMapPreview() {
+  clearTimeout(_mgPreviewTimer);
+  _mgPreviewTimer = setTimeout(updateMapPreview, 220);
+}
+
+// делегирование: все изменения в панели слоёв → content.mapgen + перерисовка
+document.addEventListener('input', (e) => {
+  if (!e.target.closest('#panel-maplayers')) return;
+  const t = e.target;
+  const mg = ensureMapgen();
+  if (t.id === 'mapSeed') {
+    mg.seed = Math.max(1, Math.floor(Number(t.value) || 1));
+  } else if (t.id === 'mapBaseTile') {
+    mg.baseTile = t.value;
+  } else if (t.id === 'mapDither') {
+    mg.dither = t.checked;
+  } else if (t.dataset.mgl) {
+    const i = Number(t.dataset.i);
+    const L = mg.layers[i];
+    if (!L) return;
+    if (t.dataset.mgl === 'freq' || t.dataset.mgl === 'lo') L[t.dataset.mgl] = Number(t.value) || 0;
+    else L[t.dataset.mgl] = t.value;
+  } else if (t.dataset.mgov === 'chance') {
+    mg.overlays.chance = Number(t.value) / 100;
+    const b = document.querySelector('[data-mgov-chanceval]');
+    if (b) b.textContent = t.value + '%';
+  } else if (t.dataset.mgovType) {
+    const id = t.dataset.mgovType;
+    const set = new Set(mg.overlays.types || []);
+    if (t.checked) set.add(id); else set.delete(id);
+    mg.overlays.types = [...set];
+  } else return;
+  content.mapgen = rtsMapSanitize(mg);
+  markDirty();
+  scheduleMapPreview();
+});
+
+document.addEventListener('click', (e) => {
+  // 🎲 случайный сид
+  if (e.target.closest('#btnMapSeedRnd')) {
+    const mg = ensureMapgen();
+    mg.seed = rtsRandInt(1, 999999);
+    renderMapLayers();
+    markDirty();
+    updateMapPreview();
+    return;
+  }
+  // 🔄 перерисовать превью
+  if (e.target.closest('#btnMapPreview')) {
+    updateMapPreview();
+    return;
+  }
+  // ➕ добавить слой
+  if (e.target.closest('#btnAddMapLayer')) {
+    const mg = ensureMapgen();
+    const used = new Set(mg.layers.map(l => l.tile));
+    const free = RTS_TERRAINS.map(t => t.id).find(t => !used.has(t)) || RTS_TERRAINS[0].id;
+    mg.layers.push({ tile: free, kind: 'value', freq: 0.05, lo: 0.6 });
+    content.mapgen = rtsMapSanitize(mg);
+    renderMapLayers();
+    markDirty();
+    updateMapPreview();
+    return;
+  }
+  // 🗑 удалить слой
+  const del = e.target.closest('[data-mgl-del]');
+  if (del) {
+    const mg = ensureMapgen();
+    mg.layers.splice(Number(del.dataset.mglDel), 1);
+    content.mapgen = rtsMapSanitize(mg);
+    renderMapLayers();
+    markDirty();
+    updateMapPreview();
+    return;
+  }
+});
+
+// ------- 🧱 Плитки: свои спрайты тайлов местностей -------
+// Данные: content.mapgen.tiles[tileId] = { sprite, frame } — сохраняются в
+// rts_content.json; игра и превью редактора используют один провайдер-интерфейс.
+const _tileImgCache = {}; // spriteId -> Image
+const _tilePixCache = {}; // 'spriteId:frame' -> { w, h, data }
+
+// Image спрайта с подгрузкой: по готовности сбрасываем кэш кадров и перерисовываем
+function tileFrameImage(sprId) {
+  const spr = sprites[sprId];
+  if (!spr || !spr.dataURL) return null;
+  let im = _tileImgCache[sprId];
+  if (!im) {
+    im = _tileImgCache[sprId] = new Image();
+    im.onload = () => {
+      for (const k of Object.keys(_tilePixCache)) if (k.indexOf(sprId + ':') === 0) delete _tilePixCache[k];
+      renderTileCards();
+      scheduleMapPreview();
+    };
+    im.src = spr.dataURL;
+  }
+  return (im.complete && im.naturalWidth) ? im : null;
+}
+
+// пиксели кадра спрайта (для провайдера mapgen и превью карточки)
+function tileFramePixels(sprId, frame) {
+  const spr = sprites[sprId];
+  if (!spr) return null;
+  const key = sprId + ':' + frame;
+  if (_tilePixCache[key]) return _tilePixCache[key];
+  const im = tileFrameImage(sprId);
+  if (!im) return null;
+  const frames = (spr.frames && spr.frames.length) ? spr.frames : [{ x: 0, y: 0, w: im.width, h: im.height }];
+  const f = frames[Math.max(0, Math.min(frames.length - 1, frame | 0))];
+  const w = Math.max(1, Math.round(f.w)), h = Math.max(1, Math.round(f.h));
+  const cv = document.createElement('canvas');
+  cv.width = w; cv.height = h;
+  cv.getContext('2d').drawImage(im, f.x, f.y, w, h, 0, 0, w, h);
+  const out = { w: w, h: h, data: cv.getContext('2d').getImageData(0, 0, w, h).data };
+  _tilePixCache[key] = out;
+  return out;
+}
+
+// провайдер для превью карты в редакторе (тот же интерфейс, что у игры)
+rtsMapSetTileProvider((tileId, ct) => tileFramePixels(ct.sprite, ct.frame || 0));
+
+function tileCardHTML(t) {
+  const mg = ensureMapgen();
+  const ct = (mg.tiles && mg.tiles[t.id]) || {};
+  const spr = ct.sprite ? sprites[ct.sprite] : null;
+  const sprOpts = '<option value=""' + (!ct.sprite ? ' selected' : '') + '>— процедурный —</option>' +
+    Object.entries(sprites).map(([id, s]) =>
+      '<option value="' + id + '"' + (ct.sprite === id ? ' selected' : '') + '>' +
+      s.name + ((s.frames && s.frames.length > 1) ? ' (' + s.frames.length + ' кадров)' : '') + '</option>').join('');
+  let frameField = '';
+  if (spr && spr.frames && spr.frames.length > 1) {
+    frameField = '<div class="field"><label>🎞 Какой кадр использовать</label><select data-tile-frame="' + t.id + '">' +
+      spr.frames.map((f, i) => '<option value="' + i + '"' + ((ct.frame || 0) === i ? ' selected' : '') + '>Кадр ' + (i + 1) + ' (' + f.w + '×' + f.h + ')</option>').join('') +
+      '</select></div>';
+  }
+  return '<div class="card tile-card" data-key="' + t.id + '" data-type="tile">' +
+    '<div class="card-left">' +
+      '<canvas class="preview" width="120" height="120"></canvas>' +
+      '<span class="key-label">id: ' + t.id + '</span>' +
+    '</div>' +
+    '<div class="card-right">' +
+      '<div class="card-head"><b>🌍 ' + t.name + '</b></div>' +
+      '<div class="custom-box"><div class="fields">' +
+        '<div class="field"><label>🖼 Свой спрайт тайла (PNG / кадр из листа)</label><select data-tile-spr="' + t.id + '">' + sprOpts + '</select></div>' +
+        frameField +
+        '<div class="field"><label>Загрузить новый</label><div class="up-btns">' +
+          '<button class="btn" data-up="png" title="Обычная PNG-картинка — один кадр на всё изображение">＋ PNG…</button>' +
+          '<button class="btn" data-up="sheet" title="PNG-лист с несколькими кадрами — откроется разметка">＋ Лист…</button>' +
+        '</div></div>' +
+      '</div>' +
+      '<div class="hint-note">Спрайт вписывается в тайл 32×32 игровых пикселей. Без выбора тайл рисуется процедурным узором из палитры. Изменения — в превью слева и на следующей сгенерированной карте.</div>' +
+      '</div>' +
+    '</div>' +
+  '</div>';
+}
+
+// превью плитки: свой кадр (nearest) или процедурный вариант
+function drawTilePreview(cv, tileId) {
+  if (!cv) return;
+  const ctx = cv.getContext('2d');
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  const mg = ensureMapgen();
+  const ct = mg.tiles && mg.tiles[tileId];
+  if (ct && ct.sprite) {
+    const px = tileFramePixels(ct.sprite, ct.frame || 0);
+    if (px) {
+      const tmp = document.createElement('canvas');
+      tmp.width = px.w; tmp.height = px.h;
+      tmp.getContext('2d').putImageData(new ImageData(px.data, px.w, px.h), 0, 0);
+      const s = Math.min(cv.width / px.w, cv.height / px.h);
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(tmp, 0, 0, px.w, px.h,
+        Math.round((cv.width - px.w * s) / 2), Math.round((cv.height - px.h * s) / 2),
+        Math.max(1, Math.round(px.w * s)), Math.max(1, Math.round(px.h * s)));
+      return;
+    }
+    ctx.fillStyle = '#48576e'; ctx.font = '11px "Pixelify Sans", sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText('картинка загружается…', cv.width / 2, cv.height / 2);
+    return;
+  }
+  const ti = RTS_TERRAINS.findIndex(t => t.id === tileId);
+  if (ti < 0) return;
+  const pxArr = rtsMapTilePixels(ti, 0);
+  const tmp = document.createElement('canvas');
+  tmp.width = RTS_TILE_RES; tmp.height = RTS_TILE_RES;
+  tmp.getContext('2d').putImageData(new ImageData(pxArr, RTS_TILE_RES, RTS_TILE_RES), 0, 0);
+  const s = Math.floor(Math.min(cv.width, cv.height) / RTS_TILE_RES); // ×7 = 112 px
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(tmp, 0, 0, RTS_TILE_RES, RTS_TILE_RES,
+    Math.round((cv.width - RTS_TILE_RES * s) / 2), Math.round((cv.height - RTS_TILE_RES * s) / 2),
+    RTS_TILE_RES * s, RTS_TILE_RES * s);
+}
+
+function renderTileCards() {
+  const list = $('#tileList');
+  if (!list) return; // панель ещё не в DOM
+  list.innerHTML = RTS_TERRAINS.map(tileCardHTML).join('');
+  for (const card of list.querySelectorAll('.card')) {
+    drawTilePreview(card.querySelector('canvas'), card.dataset.key);
+  }
+}
+
+// делегирование: выбор спрайта/кадра на карточках тайлов
+document.addEventListener('change', (e) => {
+  const sprSel = e.target.closest('[data-tile-spr]');
+  if (sprSel) {
+    const mg = ensureMapgen();
+    const tid = sprSel.dataset.tileSpr;
+    if (sprSel.value) mg.tiles[tid] = { sprite: sprSel.value, frame: 0 };
+    else delete mg.tiles[tid];
+    content.mapgen = rtsMapSanitize(mg);
+    markDirty();
+    renderTileCards();
+    scheduleMapPreview();
+    return;
+  }
+  const frameSel = e.target.closest('[data-tile-frame]');
+  if (frameSel && ensureMapgen().tiles[frameSel.dataset.tileFrame]) {
+    const mg = ensureMapgen();
+    mg.tiles[frameSel.dataset.tileFrame].frame = Math.max(0, Number(frameSel.value) || 0);
+    content.mapgen = rtsMapSanitize(mg);
+    markDirty();
+    renderTileCards();
+    scheduleMapPreview();
+  }
+});
+
+// превью карточки по её типу (юнит / постройка / ресурс / плитка)
 function redrawCardPreview(card) {
   const t = card.dataset.type;
+  if (t === 'tile') { drawTilePreview(card.querySelector('canvas'), card.dataset.key); return; }
   const store = t === 'building' ? content.buildings : t === 'unit' ? content.units : (content.resources || {});
   const def = store[card.dataset.key];
   if (!def) return;
   const cv = card.querySelector('canvas');
   if (!cv) return;
-  if (t === 'resource') drawResourcePreview(cv, def);
-  else drawPreview(cv, def, t === 'building');
+  if (t === 'resource') drawPreview(cv, def, 'resource'); // своя заглушка blank-ore или свой спрайт
+  else drawPreview(cv, def, t);
 }
 
 // ------- библиотека спрайтов -------
@@ -455,16 +692,36 @@ function renderSpriteLibrary() {
   const entries = Object.entries(sprites);
   list.innerHTML = entries.map(([id, s]) => {
     const n = (s.frames && s.frames.length) || 0;
+    const builtin = !!s.builtin;
+    // кадры: количество + размер (если все кадры одного размера — показываем его)
+    let framesTxt = '⚠ не размечен';
+    if (n) {
+      const f0 = s.frames[0];
+      const uniform = s.frames.every(f => f.w === f0.w && f.h === f0.h);
+      framesTxt = n + ' кадр(ов)' + (uniform ? ' · кадр ' + f0.w + '×' + f0.h + ' px' : ' · кадры разных размеров');
+    }
     return '<div class="sprite-item" data-spr="' + id + '">' +
       '<canvas width="96" height="72" data-sprprev="' + id + '"></canvas>' +
       '<div class="sprite-name" title="' + s.name + '">' + s.name + '</div>' +
-      '<div class="sprite-frames">' + (n ? n + ' кадр(ов)' : '⚠ не размечен') + '</div>' +
+      '<div class="sprite-res" data-sprres="' + id + '" title="Разрешение исходного изображения (PNG / спрайт-листа)">📐 …</div>' +
+      '<div class="sprite-frames">' + framesTxt + '</div>' +
       '<div class="sprite-btns">' +
-        '<button class="btn" data-sprmark="' + id + '">✂ Разметить</button>' +
-        '<button class="btn-danger" data-sprdel="' + id + '" title="Удалить спрайт">🗑</button>' +
+        (builtin
+          ? '<span class="builtin-note" title="Системная заглушка игры — её нельзя удалить">🔒 системная</span>'
+          : '<button class="btn" data-sprmark="' + id + '">✂ Разметить</button>' +
+            '<button class="btn-danger" data-sprdel="' + id + '" title="Удалить спрайт">🗑</button>') +
       '</div>' +
     '</div>';
   }).join('') || '<div class="empty-note">Пока пусто. Загрузите PNG через кнопку «＋ PNG…» на карточке юнита/постройки — или через «＋ Лист…» для спрайт-листа с разметкой кадров.</div>';
+  // разрешение исходного изображения: из dataURL, а если картинки нет —
+  // докачиваем файл со спрайтом и берём размеры у него
+  for (const row of list.querySelectorAll('[data-sprres]')) {
+    const s = sprites[row.dataset.sprres];
+    const im = new Image();
+    im.onload = () => { row.textContent = '📐 ' + im.width + '×' + im.height + ' px'; };
+    im.onerror = () => { row.textContent = '📐 файл недоступен'; };
+    im.src = s.dataURL || spriteAssetPath(row.dataset.sprres);
+  }
   // миниатюры: первый кадр каждого спрайта
   for (const cv of list.querySelectorAll('[data-sprprev]')) {
     const s = sprites[cv.dataset.sprprev];
@@ -498,10 +755,6 @@ document.addEventListener('input', (e) => {
   const f = e.target.dataset.f, a = e.target.dataset.a;
 
   if (f === 'name' || f === 'icon') { def[f] = e.target.value; }
-  else if (f === 'sprite') {
-    def.sprite = e.target.value;
-    redrawCardPreview(card);
-  }
   else if (f === 'gen') {
     // смена вида генерации — перерисовываем карточку (поля и подсказки другие)
     def.gen = e.target.value;
@@ -528,6 +781,10 @@ document.addEventListener('input', (e) => {
     if (def.canAttack && !def.attack) def.attack = { type: 'ranged', damage: 10, range: 200, cooldown: 1 };
     card.querySelector('.attack-box').classList.toggle('hidden', !def.canAttack);
   }
+  else if (a === 'type' && def.attack) {
+    // тип атаки постройки (ближний/дальний) — раньше селект не был привязан к данным
+    def.attack.type = e.target.value;
+  }
   else if (f === 'isWorker') {
     def.isWorker = e.target.checked;
     redrawCardPreview(card);
@@ -536,6 +793,14 @@ document.addEventListener('input', (e) => {
     // картинка изначально смотрит влево — логика флипа при ходьбе инвертируется
     def.spriteFacesLeft = e.target.checked;
     if (!def.spriteFacesLeft) delete def.spriteFacesLeft; // чистим JSON от ложного значения
+  }
+  else if (f === 'spriteSizeForced') {
+    // флаг форс-размера: по умолчанию ВЫКЛ — размер по числу пикселей спрайта
+    def.spriteSizeForced = e.target.checked;
+    if (!def.spriteSizeForced) delete def.spriteSizeForced; // чистим JSON от ложного значения
+    const numIn = card.querySelector('[data-bind="spriteSize"]');
+    if (numIn) numIn.disabled = !def.spriteSizeForced;
+    redrawCardPreview(card);
   }
   else if (f === 'customSprite') {
     def.customSprite = e.target.value || null;
@@ -575,13 +840,24 @@ document.addEventListener('change', (e) => {
 });
 
 document.addEventListener('click', (e) => {
+  // переключение вкладки внутри карточки («Механики и цифры» / «Внешний вид»)
+  const ct = e.target.closest('[data-cardtab]');
+  if (ct) {
+    const card = ct.closest('.card');
+    const tab = ct.dataset.cardtab;
+    cardTabState[card.dataset.type + ':' + card.dataset.key] = tab;
+    card.querySelectorAll('.cardtab').forEach(b => b.classList.toggle('active', b.dataset.cardtab === tab));
+    card.querySelectorAll('.card-tabpage').forEach((p, i) => p.classList.toggle('hidden', i !== (tab === 'mech' ? 0 : 1)));
+    return;
+  }
   // кнопка «✂ Разметить» в библиотеке
   const mark = e.target.closest('[data-sprmark]');
   if (mark) { openSheetMarker(mark.dataset.sprmark); return; }
-  // удаление спрайта из библиотеки
+  // удаление спрайта из библиотеки (системные заглушки blank-* удалять нельзя)
   const sdel = e.target.closest('[data-sprdel]');
   if (sdel) {
     const id = sdel.dataset.sprdel;
+    if (sprites[id] && sprites[id].builtin) { showStatus('Системные заглушки игры удалять нельзя', true); return; }
     if (!confirm('Удалить спрайт «' + sprites[id].name + '»? Он пропадёт из карточек, где использовался.')) return;
     delete sprites[id];
     for (const store of [content.units, content.buildings])
@@ -631,7 +907,15 @@ let pendingCard = null; // карточка, для которой загруж�
 
 function applySpriteToCard(id) {
   if (!pendingCard) return;
-  const store = pendingCard.dataset.type === 'building' ? content.buildings : content.units;
+  const t = pendingCard.dataset.type;
+  if (t === 'tile') {
+    // карточка тайла: спрайт уходит в content.mapgen.tiles[tileId]
+    const mg = ensureMapgen();
+    mg.tiles[pendingCard.dataset.key] = { sprite: id, frame: 0 };
+    content.mapgen = rtsMapSanitize(mg);
+    return;
+  }
+  const store = t === 'building' ? content.buildings : t === 'unit' ? content.units : (content.resources || {});
   const def = store[pendingCard.dataset.key];
   if (def) { def.customSprite = id; def.customFrame = 0; }
 }
@@ -941,7 +1225,7 @@ async function pingRtsServer() {
 }
 
 async function saveViaServer() {
-  const light = JSON.stringify({ units: content.units, buildings: content.buildings, resources: content.resources || {}, sprites: spritesForGameDir() }, null, 2);
+  const light = JSON.stringify({ units: content.units, buildings: content.buildings, resources: content.resources || {}, mapgen: ensureMapgen(), sprites: spritesForGameDir() }, null, 2);
   const withPics = {};
   for (const [id, spr] of Object.entries(sprites)) {
     if (spr && spr.dataURL) withPics[id] = spr.dataURL;
@@ -991,7 +1275,7 @@ $('#btnPickDir').addEventListener('click', async () => {
 
 // записать контент в файл; возвращает 'dir' | 'file' | 'download' | 'cancel'
 async function writeContentFile() {
-  const json = exportRTSContent(content.units, content.buildings, content.resources, sprites);
+  const json = exportRTSContent(content.units, content.buildings, content.resources, sprites, ensureMapgen());
 
   // 0а) рядом RTS-сервер — пишем напрямую в папку игры (работает в любом браузере)
   if (rtsServer) {
@@ -1114,7 +1398,7 @@ $('#btnAddResource').addEventListener('click', () => {
   content.resources[key] = {
     name: 'Новый ресурс', icon: '💰', gen: 'scatter',
     count: 10, amount: 100, nearBase: false,
-    customSprite: null, customFrame: 0, spriteSize: 28,
+    customSprite: null, customFrame: 0,
   };
   render();
   markDirty();
@@ -1127,7 +1411,7 @@ async function doSave() {
     showStatus('Ошибка: нужна хотя бы одна постройка', true);
     return false;
   }
-  saveRTSContent(content.units, content.buildings, content.resources); // черновик редактора
+  saveRTSContent(content.units, content.buildings, content.resources, ensureMapgen()); // черновик редактора
   saveRTSSprites(sprites);
 
   const res = await writeContentFile();
@@ -1155,7 +1439,7 @@ $('#btnPlay').addEventListener('click', async () => {
 });
 
 $('#btnExport').addEventListener('click', () => {
-  const json = exportRTSContent(content.units, content.buildings, content.resources, sprites);
+  const json = exportRTSContent(content.units, content.buildings, content.resources, sprites, ensureMapgen());
   const blob = new Blob([json], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
@@ -1194,6 +1478,7 @@ $('#fileImport').addEventListener('change', (e) => {
     try {
       content = importRTSContent(reader.result);
       sprites = loadRTSSprites(); // импорт заменил библиотеку данными из файла
+      ensureBuiltinSprites();     // заглушки blank-* добавляются, если их нет в файле
       // у спрайтов из игрового rts_content.json нет dataURL — докачиваем PNG из папки игры
       await hydrateSpriteImages(sprites);
       saveRTSSprites(sprites);
@@ -1214,6 +1499,7 @@ $('#btnReset').addEventListener('click', () => {
   content = resetRTSContent();
   resetRTSSprites();
   sprites = {};
+  ensureBuiltinSprites(); // системные заглушки blank-* остаются
   render();
   dirty = false;
   $('#btnSave').classList.remove('btn-dirty');
@@ -1241,6 +1527,90 @@ document.addEventListener('keydown', (e) => {
     }
   }
 });
+
+// ---------------- вкладки и подкладки (расширяемая система) ----------------
+// Чтобы добавить вкладку или подкладку:
+//   1) добавьте запись в EDITOR_TABS ниже (label — текст, panel — data-panel секции);
+//   2) добавьте <section class="tab-panel" data-panel="<panel>"> в editor.html.
+// Активная вкладка/подкладка запоминаются в localStorage (rts_editor_ui).
+const EDITOR_TABS = [
+  {
+    id: 'content', label: '🏰 Постройки и юниты', subs: [
+      { id: 'buildings', label: '🏗 Постройки', panel: 'buildings' },
+      { id: 'units', label: '⚔ Юниты', panel: 'units' },
+    ],
+  },
+  {
+    id: 'map', label: '🗺 Карта', subs: [
+      { id: 'objects', label: '🌲 Объекты на карте', panel: 'mapobjects' },
+      { id: 'settings', label: '⚙ Настройки карты', panel: 'mapsettings' },
+      { id: 'layers', label: '🌫 Слои генерации', panel: 'maplayers' },
+      { id: 'tiles', label: '🧱 Плитки', panel: 'maptiles' },
+    ],
+  },
+  {
+    id: 'assets', label: '🖼 Асеты', subs: [
+      { id: 'sprites', label: '🎨 Спрайты и атласы', panel: 'sprites' },
+    ],
+  },
+  // новые вкладки добавляйте сюда — остальной код трогать не нужно
+];
+
+let tabState = { tab: null, sub: {} };
+try {
+  const saved = JSON.parse(localStorage.getItem('rts_editor_ui') || '{}');
+  if (saved.tab) tabState.tab = saved.tab;
+  if (saved.sub && typeof saved.sub === 'object') tabState.sub = saved.sub;
+} catch (e) { /* noop */ }
+
+function saveTabState() {
+  try { localStorage.setItem('rts_editor_ui', JSON.stringify(tabState)); } catch (e) { /* noop */ }
+}
+
+function currentEditorTab() {
+  return EDITOR_TABS.find(t => t.id === tabState.tab) || EDITOR_TABS[0];
+}
+
+function currentEditorSub(tab) {
+  return tab.subs.find(s => s.id === tabState.sub[tab.id]) || tab.subs[0];
+}
+
+function buildEditorTabs() {
+  const tab = currentEditorTab();
+  tabState.tab = tab.id;
+  const sub = currentEditorSub(tab);
+  tabState.sub[tab.id] = sub.id;
+
+  $('#tabbar').innerHTML = EDITOR_TABS.map(t =>
+    '<button class="tab' + (t === tab ? ' active' : '') + '" data-tab="' + t.id + '">' + t.label + '</button>'
+  ).join('');
+  $('#subtabbar').innerHTML = tab.subs.map(s =>
+    '<button class="subtab' + (s === sub ? ' active' : '') + '" data-sub="' + s.id + '">' + s.label + '</button>'
+  ).join('');
+
+  // видна только панель активной под-вкладки
+  for (const p of document.querySelectorAll('.tab-panel')) {
+    p.classList.toggle('hidden', p.dataset.panel !== sub.panel);
+  }
+  // открываем «Слои генерации» — рисуем превью по текущему сиду
+  if (sub.panel === 'maplayers') updateMapPreview();
+  saveTabState();
+}
+
+$('#tabbar').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-tab]');
+  if (!btn || btn.dataset.tab === tabState.tab) return;
+  tabState.tab = btn.dataset.tab;
+  buildEditorTabs();
+});
+$('#subtabbar').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-sub]');
+  if (!btn) return;
+  tabState.sub[currentEditorTab().id] = btn.dataset.sub;
+  buildEditorTabs();
+});
+
+buildEditorTabs();
 
 render();
 
@@ -1286,6 +1656,7 @@ render();
   try {
     content = importRTSContent(JSON.stringify(fileData));
     sprites = loadRTSSprites();
+    ensureBuiltinSprites();
     await hydrateSpriteImages(sprites); // докачиваем PNG из assets/sprites
     saveRTSSprites(sprites);
     dirty = false;

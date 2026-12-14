@@ -21,6 +21,8 @@ const KIND_NAMES = {};
 
 let _spritesLib = {};       // кастомные спрайты из rts_content.json
 let _resourcesLib = {};     // ресурсы (генерация карты) из rts_content.json
+let _mapgenCfg = null;      // настройки тайловой генерации земли (mapgen.js)
+let _tilePixCache = {};     // кэш пикселей своих тайлов (провайдер mapgen)
 let _contentSource = 'default'; // 'file' — загружено из rts_content.json
 let _contentJsonText = '';  // текст последнего загруженного JSON (для отслеживания изменений)
 
@@ -322,169 +324,22 @@ const COLOR_PLAYER = 0x567b8c;
 const COLOR_ENEMY = 0xb5502f;
 const COLOR_ORE = 0xf7de83;
 
-// ================= Texture generation (people & houses) =================
-function makePersonTexture(scene, key, team, type) {
-  const g = scene.add.graphics();
-  const tc = team === 0 ? 0x567b8c : 0xb5502f;
-  const skin = 0xfaeada;
+// ================= Заглушки вместо процедурной графики =================
+// Вся «генеративная» графика юнитов/построек/ресурсов УБРАНА из игры.
+// Без своего спрайта (customSprite) объекты рисуются PNG-заглушками из
+// assets/sprites: blank-unit (юниты), blank-building (постройки),
+// blank-ore (ресурсы: золотые жилы и деревья). Заглушки загружаются в preload,
+// а SceneObject.createSprite() масштабирует их по правилу «пиксель — единица размера».
+// Служебная графика (тени, земля, частицы крови/искр) осталась — это не спрайты.
 
-  // legs
-  g.fillStyle(0x48576e);
-  g.fillRect(7, 18, 3, 7);
-  g.fillRect(12, 18, 3, 7);
-  // body
-  g.fillStyle(tc);
-  g.fillRoundedRect(5, 9, 12, 10, 2);
-  // head
-  g.fillStyle(skin);
-  g.fillCircle(11, 5, 4);
-
-  if (type === 'worker') {
-    // straw hat
-    g.fillStyle(0xa8a852);
-    g.fillRect(6, 1, 10, 2);
-    g.fillRect(8, 0, 6, 2);
-    // pickaxe
-    g.lineStyle(2, 0x944815);
-    g.lineBetween(18, 6, 20, 17);
-    g.lineStyle(2, 0x93b6c7);
-    g.lineBetween(16, 5, 21, 8);
-  } else {
-    // helmet
-    g.fillStyle(0x93b6c7);
-    g.fillCircle(11, 4, 4.5);
-    g.fillStyle(skin);
-    g.fillCircle(11, 7, 2.5);
-    // plume
-    g.fillStyle(tc);
-    g.fillRect(10, -0 + 0, 2, 2);
-    g.fillCircle(11, 0, 1.5);
-    // sword
-    g.lineStyle(2, 0xf2fffc);
-    g.lineBetween(19, 3, 19, 15);
-    g.lineStyle(2, 0x944815);
-    g.lineBetween(17, 13, 21, 13);
-  }
-  g.generateTexture(key, 24, 26);
-  g.destroy();
-}
-
-function makeHouseTexture(scene, key, team, kind) {
-  const isTH = kind === 'townhall';
-  const w = isTH ? 76 : 64;
-  const h = isTH ? 76 : 64;
-  const g = scene.add.graphics();
-  const roofColor = team === 0 ? 0x567b8c : 0xb5502f;
-  const roofTop = isTH ? 16 : 2; // room for the flag on townhall
-
-  // flag pole + flag (townhall only)
-  if (isTH) {
-    g.lineStyle(2, 0x48576e);
-    g.lineBetween(w / 2, 0, w / 2, roofTop + 4);
-    g.fillStyle(roofColor);
-    g.fillTriangle(w / 2, 1, w / 2 + 16, 6, w / 2, 11);
-  }
-
-  // roof
-  g.fillStyle(roofColor);
-  g.fillTriangle(w * 0.02, h * 0.45, w * 0.98, h * 0.45, w / 2, roofTop);
-  // walls
-  g.fillStyle(0xfaeada);
-  g.fillRect(w * 0.12, h * 0.45, w * 0.76, h * 0.55);
-  g.lineStyle(2, 0x944815);
-  g.strokeRect(w * 0.12, h * 0.45, w * 0.76, h * 0.55);
-  // door
-  g.fillStyle(0xb5502f);
-  g.fillRect(w / 2 - 6, h - 17, 12, 17);
-  // windows
-  g.fillStyle(0xbce9f5);
-  const wy = h * 0.55;
-  g.fillRect(w * 0.22, wy, 9, 9);
-  g.fillRect(w * 0.78 - 9, wy, 9, 9);
-  g.lineStyle(1, 0x944815);
-  g.strokeRect(w * 0.22, wy, 9, 9);
-  g.strokeRect(w * 0.78 - 9, wy, 9, 9);
-
-  if (!isTH) {
-    // barracks: crossed swords sign on the wall
-    g.lineStyle(2, 0xf2fffc);
-    g.lineBetween(w * 0.38, h * 0.52, w * 0.62, h * 0.72);
-    g.lineBetween(w * 0.62, h * 0.52, w * 0.38, h * 0.72);
-  } else {
-    // townhall: golden emblem
-    g.fillStyle(0xf7de83);
-    g.fillCircle(w / 2, h * 0.62, 5);
-  }
-
-  g.generateTexture(key, w, h);
-  g.destroy();
-}
-
-function makeWallTexture(scene, key, team) {
-  const g = scene.add.graphics();
-  const tc = team === 0 ? 0x567b8c : 0xb5502f;
-  // stone body
-  g.fillStyle(0x93b6c7);
-  g.fillRect(2, 12, 40, 30);
-  // crenellations (team colored)
-  g.fillStyle(tc);
-  g.fillRect(2, 4, 8, 8);
-  g.fillRect(18, 4, 8, 8);
-  g.fillRect(34, 4, 8, 8);
-  // brick lines
-  g.lineStyle(1, 0x567b8c);
-  g.lineBetween(2, 22, 42, 22);
-  g.lineBetween(2, 32, 42, 32);
-  g.lineBetween(12, 12, 12, 22);
-  g.lineBetween(28, 12, 28, 22);
-  g.lineBetween(20, 22, 20, 32);
-  g.lineBetween(34, 22, 34, 32);
-  g.lineBetween(10, 32, 10, 42);
-  g.lineBetween(26, 32, 26, 42);
-  g.lineStyle(2, 0x48576e);
-  g.strokeRect(2, 12, 40, 30);
-  g.generateTexture(key, 44, 44);
-  g.destroy();
-}
-
-function makeTowerTexture(scene, key, team) {
-  const g = scene.add.graphics();
-  const tc = team === 0 ? 0x567b8c : 0xb5502f;
-  // body
-  g.fillStyle(0x93b6c7);
-  g.fillRect(12, 16, 24, 44);
-  g.lineStyle(2, 0x48576e);
-  g.strokeRect(12, 16, 24, 44);
-  // top platform (team colored)
-  g.fillStyle(tc);
-  g.fillRect(8, 12, 32, 8);
-  // crenellations
-  g.fillStyle(0x93b6c7);
-  g.fillRect(8, 4, 6, 8);
-  g.fillRect(21, 4, 6, 8);
-  g.fillRect(34, 4, 6, 8);
-  g.lineStyle(1, 0x48576e);
-  g.strokeRect(8, 4, 6, 8);
-  g.strokeRect(21, 4, 6, 8);
-  g.strokeRect(34, 4, 6, 8);
-  // arrow slits
-  g.fillStyle(0x1f1c1e);
-  g.fillRect(22, 26, 4, 10);
-  g.fillRect(22, 44, 4, 10);
-  // brick lines
-  g.lineStyle(1, 0x567b8c);
-  g.lineBetween(12, 30, 36, 30);
-  g.lineBetween(12, 48, 36, 48);
-  g.generateTexture(key, 48, 62);
-  g.destroy();
-}
-
-// единая диспетчерская генерация спрайта постройки по её sprite-типу
-function makeBuildingTexture(scene, key, team, sprite) {
-  if (sprite === 'townhall' || sprite === 'barracks') makeHouseTexture(scene, key, team, sprite);
-  else if (sprite === 'tower') makeTowerTexture(scene, key, team);
-  else makeWallTexture(scene, key, team);
-}
+// МЕРКА РАЗМЕРА СПРАЙТОВ (два уровня):
+//   1) по умолчанию: размер = ЧИСЛО ПИКСЕЛЕЙ спрайта — 1 пиксель исходной
+//      картинки = SPRITE_PX мировых пикселей (единый масштаб для всех спрайтов);
+//   2) форс-размер — ВРЕМЕННЫЙ инструмент (пока художники не исправят спрайт):
+//      включается ФЛАГОМ def.spriteSizeForced (в редакторе, по умолчанию ВЫКЛ).
+//      Только с включённым флагом def.spriteSize (>0) растягивает спрайт до
+//      принудительного размера в мировых пикселях по длинной стороне.
+const SPRITE_PX = 1;
 
 // Y-sorting: порядок отрисовки мировых объектов по оси Y — объекты НИЗЕ
 // (больше y) ближе к камере и рисуются ПОВЕРХ. Мир 0..1600 px → глубина 0..16.
@@ -505,27 +360,29 @@ function resolveCustomTexture(scene, def) {
 
 // Внешний вид спрайта настраивается НЕЗАВИСИМО от игрового размера юнита:
 //   def.radius / def.size — игровой размер (радиус, коллизии, кольцо выбора);
-//   def.spriteSize        — АБСОЛЮТНЫЙ размер спрайта в пикселях игры по длинной
-//                           стороне картинки. Одинаковое число у разных юнитов и
-//                           построек = одинаковый размер спрайта в игре. Если не
-//                           задано — берётся defaultSize (передаётся вызывающей
-//                           стороной: юнит 26, постройка 56);
+//   def.spriteSizeForced + def.spriteSize — ВРЕМЕННЫЙ форс-размер спрайта
+//                    (px по длинной стороне): работает ТОЛЬКО при включённом
+//                    флаге. По умолчанию размер — пиксельная мерка SPRITE_PX;
 //   def.pivotX/pivotY    — точка привязки спрайта к позиции (0..1:
 //                          0 — левый/верхний край, 0.5 — центр, 1 — правый/нижний).
 // Пивот позволяет, например, «поставить» спрайт ногами на точку (0.5 / 1).
-function applySpriteTuning(img, def, defaultSize) {
+function applySpritePivot(img, def) {
   if (!img || !def) return;
-  if (!def.customSprite) return; // процедурная графика игры не подгоняется — только свои спрайты
-  const sz = (isFinite(Number(def.spriteSize)) && Number(def.spriteSize) > 0)
-    ? Number(def.spriteSize) : Number(defaultSize);
-  // длинная сторона спрайта = sz пикселей; пропорции картинки сохраняются
-  if (isFinite(sz) && sz > 0 && img.width > 0 && img.height > 0) {
-    img.setScale(sz / Math.max(img.width, img.height));
-  }
   const px = Number(def.pivotX), py = Number(def.pivotY);
   if (isFinite(px) && px >= 0 && px <= 1) {
     img.setOrigin(px, (isFinite(py) && py >= 0 && py <= 1) ? py : 0.5);
   }
+}
+
+// тюнинг спрайта: форс-размер (только при включённом флаге spriteSizeForced
+// и значении >0) + пивот. Флаг выключен (по умолчанию) — пиксельная мерка.
+function applySpriteTuning(img, def) {
+  if (!img || !def) return;
+  const sz = def.spriteSizeForced ? Number(def.spriteSize) : 0;
+  if (isFinite(sz) && sz > 0 && img.width > 0 && img.height > 0) {
+    img.setScale(sz / Math.max(img.width, img.height)); // растягиваем до заданного px
+  }
+  applySpritePivot(img, def);
 }
 
 // Базовый класс всех объектов сцены: юниты, постройки, ресурсы.
@@ -547,10 +404,12 @@ class SceneObject {
     this.dead = false;
   }
 
-  // создать основной спрайт: ключ текстуры + Y-глубина + тюнинг размера/пивота
-  createSprite(textureKey, defaultSize) {
+  // создать основной спрайт: ключ текстуры + Y-глубина + размер/пивот.
+  // База — пиксельная мерка (SPRITE_PX); заданный def.spriteSize растягивает спрайт.
+  createSprite(textureKey) {
     this.sprite = this.scene.add.image(this.x, this.y, textureKey).setDepth(yDepth(this.y));
-    if (this.def) applySpriteTuning(this.sprite, this.def, defaultSize);
+    this.sprite.setScale(SPRITE_PX);
+    if (this.def) applySpriteTuning(this.sprite, this.def);
     createShadowUnder(this.scene, this); // тень — после тюнинга, по итоговому размеру
     return this.sprite;
   }
@@ -612,8 +471,8 @@ class Unit extends SceneObject {
     this._bobT = 0;      // фаза визуального подпрыгивания
     this._settleTween = null; // анимация возврата спрайта в исходное положение
 
-    const texKey = resolveCustomTexture(scene, this.def) || (this.def.sprite + '_' + team);
-    this.createSprite(texKey, 26); // абсолютный размер спрайта (px), отдельно от radius
+    const texKey = resolveCustomTexture(scene, this.def) || 'blank-unit';
+    this.createSprite(texKey); // пиксельная мерка размера — см. SPRITE_PX
     this.hpBar = scene.add.graphics().setDepth(20);
     // selection indicator ring under the unit
     this.selRing = scene.add.circle(x, y, 13, 0xc3ebcd, 0)
@@ -856,12 +715,14 @@ class Building extends SceneObject {
     this.buildTotal = this.def.buildTime;
     this.trainQueue = []; // {type, timeLeft}
 
-    this.createSprite(resolveCustomTexture(scene, this.def) || ('bld_' + this.def.sprite + '_' + team), 56); // абсолютный размер спрайта (px), отдельно от size
+    this.createSprite(resolveCustomTexture(scene, this.def) || 'blank-building'); // пиксельная мерка — см. SPRITE_PX
     if (!done) this.sprite.setAlpha(0.55);
     this.label = scene.add.text(x, y, this.kindName, { fontSize: '11px', color: '#f2fffc', fontFamily: GAME_FONT, resolution: 2, fontStyle: 'bold' })
       .setOrigin(0.5).setDepth(yDepth(y, 0.004));
     this.trainLabel = scene.add.text(x, y + this.size / 2 + 10, '', { fontSize: '10px', color: '#f7de83', fontFamily: GAME_FONT, resolution: 2 })
       .setOrigin(0.5, 0).setDepth(yDepth(y, 0.004));
+    this.cancelBtn = null;                 // ✖-кнопка отмены стройки (только у строек)
+    if (!done) this.createCancelButton();
   }
 
   get radius() { return this.size / 2; }
@@ -870,6 +731,7 @@ class Building extends SceneObject {
     if (this.buildWork < this.buildTotal) return false;
     this.sprite.setAlpha(1);
     this.label.setText(this.kindName);
+    if (this.cancelBtn) { this.cancelBtn.g.destroy(); this.cancelBtn.t.destroy(); this.cancelBtn = null; }
     return true;
   }
 
@@ -962,7 +824,28 @@ class Building extends SceneObject {
     if (this.hp <= 0) this.scene.removeBuilding(this);
   }
 
+  // ✖-кнопка рядом с силуэтом строящегося здания: отмена стройки с возвратом золота
+  createCancelButton() {
+    const cx = this.x + this.size / 2 + 14;   // справа от силуэта, чтобы не мешать HP-бару/лейблу
+    const cy = this.y - this.size / 2 - 6;
+    const s = 22;
+    const g = this.scene.add.graphics();
+    g.setPosition(cx, cy);
+    // плоский ретро-стиль: жёсткая тень +6 без размытия, фон — индиго палитры
+    g.fillStyle(0x000000, 1).fillRect(-s / 2 + 3, -s / 2 + 3, s, s);
+    g.fillStyle(0x2f2a59, 1).fillRect(-s / 2, -s / 2, s, s);
+    g.lineStyle(1, 0x93b6c7, 1).strokeRect(-s / 2, -s / 2, s, s);
+    g.setDepth(30);
+    g.setInteractive(new Phaser.Geom.Rectangle(-s / 2, -s / 2, s, s), Phaser.Geom.Rectangle.Contains);
+    g.input.cursor = 'pointer';
+    g.on('pointerdown', () => this.scene.cancelConstruction(this));
+    const t = this.scene.add.text(cx, cy, '✖', { fontSize: '13px', color: '#f2fffc', fontFamily: GAME_FONT, resolution: 2 })
+      .setOrigin(0.5).setDepth(31);
+    this.cancelBtn = { g, t };
+  }
+
   destroy() {
+    if (this.cancelBtn) { this.cancelBtn.g.destroy(); this.cancelBtn.t.destroy(); this.cancelBtn = null; }
     this.label.destroy();
     this.trainLabel.destroy();
     super.destroy();
@@ -970,8 +853,9 @@ class Building extends SceneObject {
 }
 
 // Добываемый источник ресурса. def — описание ресурса из редактора
-// (amount — сколько золота хранит; customSprite/customFrame/spriteSize — свой спрайт).
-// Внешний вид ИЗМЕНЯЕТСЯ по остатку: чем меньше добыли — тем меньше выглядит источник.
+// (amount — сколько золота хранит; customSprite/customFrame — свой спрайт).
+// Размер ПОСТОЯННЫЙ на весь срок жизни (никакого ужимания по остатку и
+// случайного разброса масштаба — размер = пиксельная мерка спрайта).
 class Ore extends SceneObject {
   constructor(scene, x, y, def) {
     super(scene, x, y, def);
@@ -980,18 +864,13 @@ class Ore extends SceneObject {
     const big = this.capacity >= 1000;
     this.r = big ? 22 : 14;
     this.alive = true;
-    const texKey = resolveCustomTexture(scene, this.def);
-    if (texKey) {
-      // свой спрайт: размер задаётся в редакторе (px по длинной стороне)
-      this.createSprite(texKey, big ? 44 : 28);
-      this.baseScale = this.sprite.scaleX; // запоминаем «полный» размер для вариаций
-      // случайный флип по X при спавне — источники выглядят живее
-      this.sprite.setFlipX(Math.random() < 0.5);
-      this.syncSprite(); // компенсация флипа: пивот источника остаётся на своей позиции
-    } else {
-      this.sprite = scene.add.circle(x, y, this.r, big ? 0xe8ab48 : COLOR_ORE)
-        .setStrokeStyle(big ? 3 : 2, big ? 0x944815 : 0x944815).setDepth(yDepth(y));
-    }
+    // свой спрайт из редактора — или PNG-заглушка (круглой процедурной жилы больше нет).
+    // размер: пиксельная мерка SPRITE_PX; форс-размер — только с флагом spriteSizeForced
+    const texKey = resolveCustomTexture(scene, this.def) || 'blank-ore';
+    this.createSprite(texKey);
+    // случайный флип по X при спавне — источники выглядят живее
+    this.sprite.setFlipX(rtsRand() < 0.5);
+    this.syncSprite(); // компенсация флипа: пивот источника остаётся на своей позиции
     // количество: тёмная подложка-прямоугольник под спрайтом + белые цифры
     this.amountMode = (this.def && this.def.showAmount === 'hover') ? 'hover' : 'always';
     this._amountShown = this.amountMode !== 'hover';
@@ -1017,15 +896,8 @@ class Ore extends SceneObject {
   }
   refresh() {
     this.text.setText(String(Math.max(0, this.amount)));
-    const ratio = Math.max(0, Math.min(1, this.amount / this.capacity));
-    if (this.baseScale != null) {
-      // вариация для своего спрайта: источник ужимается по мере добычи
-      this.sprite.setScale(this.baseScale * (0.45 + 0.55 * ratio));
-    } else {
-      this.sprite.setScale(0.5 + 0.5 * ratio)
-        .setStrokeStyle(this.r > 20 ? 3 : 2, this.r > 20 ? 0x944815 : 0x944815);
-    }
-    this.placeLabel(); // подпись следует за ужимающимся спрайтом
+    // размер больше НЕ меняется по остатку — только подпись обновляется
+    this.placeLabel();
   }
   destroy() { this.text.destroy(); super.destroy(); }
 }
@@ -1055,69 +927,6 @@ function createShadowUnder(scene, obj) {
   return sh;
 }
 
-function makeTreeTexture(scene) {
-  const g = scene.add.graphics();
-  g.fillStyle(0x944815);
-  g.fillRect(10, 15, 4, 9);          // trunk
-  g.fillStyle(0x505c47);
-  g.fillCircle(12, 10, 9);           // canopy
-  g.fillStyle(0x75824a);
-  g.fillCircle(8, 12, 5);
-  g.fillCircle(16, 12, 5);
-  g.fillCircle(12, 5, 5);
-  g.generateTexture('tree', 24, 26);
-  g.destroy();
-}
-
-// ---------- текстура земли: value noise (FBM), пиксель-арт, 2 цвета ----------
-// 1 пиксель текстуры = GROUND_PX пикселей мира; pixelArt (nearest-neighbor)
-// даёт крупные чёткие пиксели — как в техническом арте
-const GROUND_PX = 5;
-function makeGroundTexture(scene) {
-  if (scene.textures.exists('ground')) return;
-  const gw = Math.ceil(WORLD_W / GROUND_PX), gh = Math.ceil(WORLD_H / GROUND_PX);
-  const cv = document.createElement('canvas');
-  cv.width = gw; cv.height = gh;
-  const ctx = cv.getContext('2d');
-
-  // детерминированный хеш решётки (основа value noise)
-  const hash = (ix, iy) => {
-    let h = (ix * 374761393 + iy * 668265263) | 0;
-    h = Math.imul(h ^ (h >>> 13), 1274126177);
-    return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
-  };
-  const smooth = t => t * t * (3 - 2 * t);
-  // билинейно интерполированный шум значения
-  const valueNoise = (x, y) => {
-    const ix = Math.floor(x), iy = Math.floor(y);
-    const fx = smooth(x - ix), fy = smooth(y - iy);
-    const a = hash(ix, iy), b = hash(ix + 1, iy), c = hash(ix, iy + 1), d = hash(ix + 1, iy + 1);
-    return a + (b - a) * fx + (c - a) * fy + (a - b - c + d) * fx * fy;
-  };
-  // фрактальный броуновский движок (FBM) — несколько октав шума
-  const fbm = (x, y) =>
-    valueNoise(x, y) * 0.55 +
-    valueNoise(x * 2.13 + 31.7, y * 2.13 + 17.3) * 0.3 +
-    valueNoise(x * 4.7 + 91.1, y * 4.7 + 57.9) * 0.15;
-
-  // два цвета травы строго из палитры игры (Color-palete), без градиентов
-  const C_BASE = 0xedd96b, C_LIGHT = 0xf7de83;
-  const rgb = c => [(c >> 16) & 255, (c >> 8) & 255, c & 255];
-  const BASE = rgb(C_BASE), LIGHT = rgb(C_LIGHT);
-  const img = ctx.createImageData(gw, gh);
-  const data = img.data;
-  for (let y = 0; y < gh; y++) {
-    for (let x = 0; x < gw; x++) {
-      const n = fbm(x * 0.045, y * 0.045);   // пятна: FBM из value noise
-      const c = n > 0.52 ? LIGHT : BASE;
-      const o = (y * gw + x) * 4;
-      data[o] = c[0]; data[o + 1] = c[1]; data[o + 2] = c[2]; data[o + 3] = 255;
-    }
-  }
-  ctx.putImageData(img, 0, 0);
-  scene.textures.addCanvas('ground', cv);
-}
-
 // ---------------- Main Scene ----------------
 class GameScene extends Phaser.Scene {
   constructor() { super('game'); }
@@ -1129,6 +938,10 @@ class GameScene extends Phaser.Scene {
       const url = spriteSrcURL(id, spr);
       if (url) this.load.image('rtsspr_src_' + id, url);
     }
+    // PNG-заглушки: показываются вместо процедурной графики (её больше нет)
+    this.load.image('blank-unit', 'assets/sprites/blank-unit.png');
+    this.load.image('blank-building', 'assets/sprites/blank-building.png');
+    this.load.image('blank-ore', 'assets/sprites/blank-ore.png');
   }
 
   create() {
@@ -1141,8 +954,6 @@ class GameScene extends Phaser.Scene {
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) this.checkContentReload();
     });
-
-    this.ensureAllTextures();
 
     // blood / spark textures
     let g = this.add.graphics();
@@ -1201,25 +1012,58 @@ class GameScene extends Phaser.Scene {
     this.input.mouse.disableContextMenu();
 
     // --- world gen ---
-    // земля: процедурная пиксель-арт текстура (value noise FBM + Voronoi)
-    makeGroundTexture(this);
+    // ЕДИНЫЙ СИД этой игры: все рандомы (генерация карты, ресурсы, расстановка,
+    // флипы, волны) идут через этот поток. Сид случаен при старте (rtsNewSeed).
+    // Анимации/частицы/звуки остаются на Math.random — им сид не нужен.
+    rtsNewSeed();
+    console.log('[RTS] seed этой игры =', RTS_SEED);
+    // провайдер своих тайлов (редактор: «🧱 Плитки»): mapgen запрашивает пиксели
+    // кадра спрайта из нарезанных текстур; возвращает null — берётся процедурный тайл
+    _tilePixCache = {};
+    rtsMapSetTileProvider((tileId, ct) => {
+      const ck = ct.sprite + ':' + (ct.frame | 0);
+      if (ck in _tilePixCache) return _tilePixCache[ck];
+      if (!_spritesLib[ct.sprite]) return null;
+      const texKey = 'rtsspr_' + ct.sprite + '_f' + (ct.frame | 0);
+      if (!this.textures.exists(texKey)) {
+        this.ensureSpriteFrames(ct.sprite, _spritesLib[ct.sprite]); // режем кадр (синхронно, если источник уже готов)
+        if (!this.textures.exists(texKey)) return null;
+      }
+      const src = this.textures.get(texKey).getSourceImage();
+      if (!src || !src.width || !src.height) return null;
+      let out = null;
+      try {
+        const cv = document.createElement('canvas');
+        cv.width = src.width; cv.height = src.height;
+        const cx = cv.getContext('2d');
+        cx.drawImage(src, 0, 0);
+        out = { w: cv.width, h: cv.height, data: cx.getImageData(0, 0, cv.width, cv.height).data };
+      } catch (e) { out = null; }
+      _tilePixCache[ck] = out;
+      return out;
+    });
+    // земля: тайловая генерация по шумам (общий модуль mapgen.js — тот же код
+    // рисует превью в редакторе). Настройки: rts_content.json → mapgen.
     makeShadowTexture(this); // общая тень для всех SceneObject и деревьев
-    this.add.image(WORLD_W / 2, WORLD_H / 2, 'ground').setScale(GROUND_PX).setDepth(0);
-    // точки-декор оставлены только для миникарты (земля уже зашумлена)
+    const mg = rtsMapGridFor(WORLD_W, WORLD_H);
+    const gcv = rtsMapCreateCanvas(_mapgenCfg, RTS_SEED, mg.cols, mg.rows);
+    if (!this.textures.exists('ground')) this.textures.addCanvas('ground', gcv);
+    this.add.image(WORLD_W / 2, WORLD_H / 2, 'ground').setScale(WORLD_W / (mg.cols * RTS_TILE_RES)).setDepth(0);
+    // точки-декор оставлены только для миникарты (земля уже тайловая)
     this.decoSpots = [];
     for (let i = 0; i < 250; i++) {
       this.decoSpots.push({
-        x: Phaser.Math.Between(0, WORLD_W),
-        y: Phaser.Math.Between(0, WORLD_H),
-        r: Phaser.Math.Between(4, 12)
+        x: rtsRandInt(0, WORLD_W),
+        y: rtsRandInt(0, WORLD_H),
+        r: rtsRandInt(4, 12)
       });
     }
     const deco = this.add.graphics().setDepth(0);
     deco.lineStyle(4, 0x505c47).strokeRect(0, 0, WORLD_W, WORLD_H);
 
     // our townhall on the left — no enemy base, waves come along the road
-    const py = Phaser.Math.Between(300, WORLD_H - 300);
-    this.playerTH = new Building(this, Phaser.Math.Between(250, 550), py, 'townhall', 0);
+    const py = rtsRandInt(300, WORLD_H - 300);
+    this.playerTH = new Building(this, rtsRandInt(250, 550), py, 'townhall', 0);
     this.buildings.push(this.playerTH);
     this.onBuildingDone(this.playerTH);
 
@@ -1231,7 +1075,7 @@ class GameScene extends Phaser.Scene {
     this.roadStart = { x: WORLD_W - 25, y: WORLD_H / 2 };
     const p0 = this.roadStart;
     const p2 = { x: this.playerTH.x, y: this.playerTH.y };
-    const p1 = { x: (p0.x + p2.x) / 2, y: (p0.y + p2.y) / 2 + Phaser.Math.Between(-220, 220) };
+    const p1 = { x: (p0.x + p2.x) / 2, y: (p0.y + p2.y) / 2 + rtsRandInt(-220, 220) };
     const roadPts = [];
     for (let t = 0; t <= 1.001; t += 0.02) {
       roadPts.push(new Phaser.Geom.Point(
@@ -1590,24 +1434,8 @@ class GameScene extends Phaser.Scene {
     for (const [id, spr] of Object.entries(_spritesLib)) this.ensureSpriteFrames(id, spr);
   }
 
-  // процедурные текстуры всех дефов реестра (только отсутствующие)
-  ensureAllTextures() {
-    for (const def of Object.values(UNIT_TYPES)) {
-      for (const team of [0, 1]) {
-        const key = def.sprite + '_' + team;
-        if (!this.textures.exists(key)) makePersonTexture(this, key, team, def.isWorker ? 'worker' : 'warrior');
-      }
-    }
-    for (const def of Object.values(BUILDING_TYPES)) {
-      for (const team of [0, 1]) {
-        const key = 'bld_' + def.sprite + '_' + team;
-        if (!this.textures.exists(key)) makeBuildingTexture(this, key, team, def.sprite);
-      }
-    }
-  }
-
   // перечитываем rts_content.json: если файл изменился (редактор сохранил),
-  // обновляем реестры, генерируем новые текстуры и перестраиваем кнопку-колонку
+  // обновляем реестры и перестраиваем кнопку-колонку
   async checkContentReload() {
     if (this.gameOver || this._contentBusy) return;
     this._contentBusy = true;
@@ -1619,6 +1447,7 @@ class GameScene extends Phaser.Scene {
       const norm = normalizeRTSContent(text);
       applyRTSContent(norm.units, norm.buildings, norm.resources);
       _spritesLib = norm.sprites;
+      _mapgenCfg = norm.mapgen || _mapgenCfg; // применится со следующей картой (земля уже сгенерирована)
       await resolveSpriteSources(_spritesLib); // определяем: файл-ресурс или dataURL
       _contentJsonText = text;
       _contentSource = 'file';
@@ -1626,7 +1455,6 @@ class GameScene extends Phaser.Scene {
       if (warn) warn.style.display = 'none';
 
       this.sliceAllSprites();
-      this.ensureAllTextures();
       this.buildSideColumn();
       if (this.hintText) {
         this.hintText.setText('⚙ Контент обновлён — новые кнопки уже справа ✓');
@@ -1837,38 +1665,38 @@ class GameScene extends Phaser.Scene {
   generateResources() {
     const nearRoad = (x, y) => this.roadPts.some(p => Phaser.Math.Distance.Between(x, y, p.x, p.y) < 45);
     const awayFrom = (x, y, d) => Phaser.Math.Distance.Between(x, y, this.playerTH.x, this.playerTH.y) >= d;
-    makeTreeTexture(this); // текстура нужна всем «лесным» ресурсам
     for (const def of Object.values(_resourcesLib)) {
       const gen = def.gen || 'scatter';
       const count = Math.max(0, Math.floor(Number(def.count)) || 0);
       if (count <= 0) continue;
       if (gen === 'forest') {
         // кластеры деревьев: центр случайный, деревья вокруг него
-        // свой спрайт из редактора — если задан, ставим его вместо процедурного дерева
+        // свой спрайт из редактора — если задан, ставим его вместо заглушки
         const customKey = resolveCustomTexture(this, def);
         let clusters = 0, guard = 0;
         while (clusters < count && guard++ < count * 80 + 60) {
-          const cx = Phaser.Math.Between(150, WORLD_W - 150);
-          const cy = Phaser.Math.Between(150, WORLD_H - 150);
+          const cx = rtsRandInt(150, WORLD_W - 150);
+          const cy = rtsRandInt(150, WORLD_H - 150);
           if (!awayFrom(cx, cy, 300)) continue;
           clusters++;
-          const n = Phaser.Math.Between(8, 14);
+          const n = rtsRandInt(8, 14);
           for (let i = 0; i < n; i++) {
-            const x = cx + Phaser.Math.Between(-110, 110);
-            const y = cy + Phaser.Math.Between(-110, 110);
+            const x = cx + rtsRandInt(-110, 110);
+            const y = cy + rtsRandInt(-110, 110);
             if (x < 20 || x > WORLD_W - 20 || y < 20 || y > WORLD_H - 20) continue;
             if (nearRoad(x, y)) continue;
             if (!awayFrom(x, y, 130)) continue;
-            const img = this.add.image(x, y, customKey || 'tree').setDepth(yDepth(y));
+            const img = this.add.image(x, y, customKey || 'blank-ore').setDepth(yDepth(y));
             // случайный флип по X при спавне — деревья смотрят в разные стороны
-            img.setFlipX(Math.random() < 0.5);
-            if (customKey) {
-              // абсолютный размер + пивот, затем лёгкая разброс-вариация масштаба
-              applySpriteTuning(img, def, 28);
-              img.setScale(img.scale * Phaser.Math.FloatBetween(0.9, 1.5));
-            } else {
-              img.setScale(Phaser.Math.FloatBetween(0.9, 1.5));
-            }
+            img.setFlipX(rtsRand() < 0.5);
+    // размер: форс-размер растягивает дерево ТОЛЬКО при включённом флаге
+    // spriteSizeForced, иначе пиксельная мерка. БЕЗ случайного разброса —
+    // все деревья одного размера (случайность пока мешает).
+    const base = (def && def.spriteSizeForced && isFinite(Number(def.spriteSize)) && Number(def.spriteSize) > 0 && img.height > 0)
+      ? Number(def.spriteSize) / Math.max(img.width, img.height)
+      : SPRITE_PX;
+    img.setScale(base);
+    applySpritePivot(img, def); // пивот отдельно — чтобы не сбросить вариацию масштаба
             // компенсация флипа с кастомным пивотом: точка пивота остаётся на месте спавна
             if (img.flipX && img.originX !== 0.5) {
               img.x = x + (2 * img.originX - 1) * img.displayWidth;
@@ -1888,11 +1716,11 @@ class GameScene extends Phaser.Scene {
           let x, y;
           if (def.nearBase && placed === 0) {
             // первый источник всегда рядом с базой игрока
-            x = this.playerTH.x + 270 + Phaser.Math.Between(0, 130);
-            y = this.playerTH.y + Phaser.Math.Between(-150, 150);
+            x = this.playerTH.x + 270 + rtsRandInt(0, 130);
+            y = this.playerTH.y + rtsRandInt(-150, 150);
           } else {
-            x = Phaser.Math.Between(100, WORLD_W - 100);
-            y = Phaser.Math.Between(100, WORLD_H - 100);
+            x = rtsRandInt(100, WORLD_W - 100);
+            y = rtsRandInt(100, WORLD_H - 100);
             if (!awayFrom(x, y, def.nearBase ? 260 : 200)) continue;
           }
           if (x < 100 || x > WORLD_W - 100 || y < 100 || y > WORLD_H - 100) continue;
@@ -1900,10 +1728,10 @@ class GameScene extends Phaser.Scene {
           if (this.ores.some(o => Phaser.Math.Distance.Between(x, y, o.x, o.y) < 90)) continue;
           if (gen === 'cluster') {
             // кучка: 2–11 источников вокруг этой точки
-            const n = Phaser.Math.Between(2, 11);
+            const n = rtsRandInt(2, 11);
             for (let i = 0; i < n && placed < count; i++) {
-              const ox = x + Phaser.Math.Between(-70, 70);
-              const oy = y + Phaser.Math.Between(-70, 70);
+              const ox = x + rtsRandInt(-70, 70);
+              const oy = y + rtsRandInt(-70, 70);
               if (ox < 60 || ox > WORLD_W - 60 || oy < 60 || oy > WORLD_H - 60) continue;
               if (this.ores.some(o => Phaser.Math.Distance.Between(ox, oy, o.x, o.y) < 45)) continue;
               this.ores.push(new Ore(this, ox, oy, def));
@@ -2042,9 +1870,10 @@ class GameScene extends Phaser.Scene {
   startPlace(kind) {
     if (this.gameOver) return;
     const def = BUILDING_TYPES[kind];
-    const workers = this.selectedUnits.filter(u => u.def.isWorker);
-    if (!workers.length) {
-      this.hintText.setText('Сначала выделите рабочих (рамкой), потом кнопку здания');
+    // рабочих выбирать заранее БОЛЬШЕ не нужно: стройку выполнит ближайший свободный
+    if (!this.freeBuilders().length) {
+      this.hintText.setText('Нет свободных рабочих — все уже строят!');
+      SFX.deny();
       return;
     }
     if (def.prereq && !this.buildings.some(b =>
@@ -2059,10 +1888,18 @@ class GameScene extends Phaser.Scene {
       return;
     }
     this.placeMode = kind;
-    this.hintText.setText('Кликните ЛКМ на карте, чтобы построить: ' + KIND_NAMES[kind] + ' (ESC — отмена)');
+    this.hintText.setText('Кликните ЛКМ на карте, чтобы построить: ' + KIND_NAMES[kind] + ' — пойдёт ближайший рабочий (ESC — отмена)');
+  }
+
+  // свободные рабочие: команда 0, живы и не заняты постройкой (idолоту/приказы можно оторвать)
+  freeBuilders() {
+    return this.units.filter(u =>
+      u.team === 0 && u.def.isWorker && !u.dead &&
+      (!u.buildTarget || !u.buildTarget.alive || u.buildTarget.isBuilt()));
   }
 
   tryPlaceBuilding(x, y) {
+    if (!this.placeMode) return; // защита: вызов вне режима установки
     const kind = this.placeMode;
     const ok = !this.buildings.some(b =>
       Phaser.Math.Distance.Between(x, y, b.x, b.y) < b.size / 2 + 50);
@@ -2073,10 +1910,24 @@ class GameScene extends Phaser.Scene {
     } else {
       const b = new Building(this, x, y, kind, 0, false);
       this.buildings.push(b);
-      // assigned selected workers build it
-      const builders = this.selectedUnits.filter(u => u.def.isWorker);
-      for (const w of builders) w.buildTarget = b;
-      this.hintText.setText('');
+      // строит БЛИЖАЙШИЙ свободный рабочий (выделять заранее больше не нужно)
+      const free = this.freeBuilders()
+        .sort((a, c) => Phaser.Math.Distance.Between(a.x, a.y, x, y) -
+                            Phaser.Math.Distance.Between(c.x, c.y, x, y));
+      if (!free.length) {
+        // пока выбирали место — все рабочие занялись: отмена с возвратом
+        b.destroy();
+        this.buildings = this.buildings.filter(bb => bb !== b);
+        this.gold[0] += BUILDING_TYPES[kind].cost;
+        this.updateUI();
+        this.hintText.setText('Все рабочие заняты! Деньги возвращены.');
+      } else {
+        const w = free[0];
+        w.buildTarget = b;
+        w.orderPos = null;   // бросаем старый приказ — рабочий идёт на стройку
+        w.gathering = null;
+        this.hintText.setText('Строит ближайший рабочий. ✖ над силуэтом отменит стройку (возврат золота).');
+      }
     }
     this.placeMode = null;
   }
@@ -2084,6 +1935,19 @@ class GameScene extends Phaser.Scene {
   onBuildingDone(b) {
     // здание достроено — обновляем доступность кнопок (преквизиты)
     this.updateUI();
+  }
+
+  // отмена стройки по ✖-кнопке: здание исчезает, золото возвращается полностью
+  cancelConstruction(b) {
+    if (!b || !b.alive || b.isBuilt()) return;
+    for (const u of this.units) if (u.buildTarget === b) u.buildTarget = null;
+    const cost = b.def.cost;
+    b.alive = false;          // строители/логика больше не трогают объект
+    b.destroy();              // снимает и ✖-кнопку
+    this.buildings = this.buildings.filter(x => x !== b);
+    this.addGold(0, cost);
+    this.updateUI();
+    this.hintText.setText('Отменено. Золото возвращено: ' + cost + ' 💰');
   }
 
   // ================= Story / waves =================
@@ -2137,7 +2001,7 @@ class GameScene extends Phaser.Scene {
       this.marauderWave = true;
       for (let i = 0; i < 3; i++) {
         const u = this.spawnUnit(1, 'warrior',
-          this.roadStart.x - Phaser.Math.Between(0, 30),
+          this.roadStart.x - rtsRandInt(0, 30),
           this.roadStart.y + (i - 1) * 34);
         sendToBase(u);
       }
@@ -2413,6 +2277,7 @@ async function rtsBootGame() {
       const norm = normalizeRTSContent(text);
       applyRTSContent(norm.units, norm.buildings, norm.resources);
       _spritesLib = norm.sprites;
+      _mapgenCfg = norm.mapgen || null; // тайловая генерация земли (редактор: «🌫 Слои генерации»)
       await resolveSpriteSources(_spritesLib); // ресурсы: assets/sprites/<id>.png
       _contentJsonText = text;
       _contentSource = 'file';
@@ -2426,6 +2291,7 @@ async function rtsBootGame() {
     const d = rtsCloneDefaults();
     applyRTSContent(d.units, d.buildings, d.resources);
     _spritesLib = {};
+    _mapgenCfg = null;
   }
   startGame();
   // предупреждаем, если играем на стандартном контенте (rts_content.json не прочитан)

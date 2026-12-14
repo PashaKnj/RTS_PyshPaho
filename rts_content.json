@@ -49,7 +49,7 @@
       "spriteFacesLeft": true
     },
     "unit2": {
-      "name": "Women",
+      "name": "Woman",
       "icon": "🪖",
       "sprite": "warrior",
       "attackType": "melee",
@@ -82,7 +82,10 @@
       "canAttack": false,
       "attack": null,
       "produces": [
-        "worker"
+        "worker",
+        "unit2",
+        "unit1",
+        "warrior"
       ],
       "role": "townhall"
     },
@@ -178,6 +181,54 @@
       "showAmount": "always"
     }
   },
+  "mapgen": {
+    "seed": 2,
+    "baseTile": "grass",
+    "dither": true,
+    "layers": [
+      {
+        "id": "m1",
+        "enabled": true,
+        "tile": "grass",
+        "kind": "fbm",
+        "freq": 0.06,
+        "lo": 0.6
+      },
+      {
+        "id": "m2",
+        "enabled": true,
+        "tile": "meadow",
+        "kind": "value",
+        "freq": 0.08,
+        "lo": 0.66
+      },
+      {
+        "id": "m3",
+        "enabled": true,
+        "tile": "stone",
+        "kind": "value",
+        "freq": 0.04,
+        "lo": 0.51
+      },
+      {
+        "id": "m4",
+        "enabled": true,
+        "tile": "dirt",
+        "kind": "value",
+        "freq": 0.075,
+        "lo": 0.31
+      }
+    ],
+    "overlays": {
+      "chance": 0.18,
+      "types": [
+        "pebble",
+        "tuft",
+        "crack"
+      ]
+    },
+    "tiles": {}
+  },
   "sprites": {
     "spr1": {
       "name": "9d6c8cf9bc741ba6af1368322fc7260b.png",
@@ -233,7 +284,40 @@
           "h": 256
         }
       ]
+    },
+    "blank-unit": {
+      "name": "blank-unit.png (заглушка юнита)",
+      "frames": [
+        {
+          "x": 0,
+          "y": 0,
+          "w": 64,
+          "h": 64
+        }
+      ]
+    },
+    "blank-building": {
+      "name": "blank-building.png (заглушка постройки)",
+      "frames": [
+        {
+          "x": 0,
+          "y": 0,
+          "w": 128,
+          "h": 128
+        }
+      ]
+    },
+    "blank-ore": {
+      "name": "blank-ore.png (заглушка ресурса)",
+      "frames": [
+        {
+          "x": 0,
+          "y": 0,
+          "w": 64,
+          "h": 64
+        }
+      ]
     }
   },
-  "_updatedAt": 1797008775670
+  "_updatedAt": 1797280827486
 }

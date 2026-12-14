@@ -10,6 +10,34 @@
 
 const RTS_STORAGE_KEY = 'rts_content_v1';
 
+// ================= единый сид-рандом игры =================
+// ВСЕ генерации и геймплейные рандомы идут через этот поток (не для анимаций,
+// частиц и звуков — там можно оставить Math.random). Сид создаётся случайно
+// в начале игры (rtsNewSeed) и используется и для генерации карты (mapgen.js),
+// и для расстановки ресурсов/юнитов — одна и та же карта при одном сиде.
+let RTS_SEED = 0;
+let _rtsRngState = 0;
+
+function rtsSeed() { return RTS_SEED; }
+
+// новый случайный сид + сброс потока (вызывается в начале игры)
+function rtsNewSeed() {
+  RTS_SEED = (Math.random() * 4294967296) >>> 0;
+  _rtsRngState = RTS_SEED || 1;
+  return RTS_SEED;
+}
+
+function rtsRand() {
+  _rtsRngState = (_rtsRngState + 0x6D2B79F5) | 0;
+  let t = _rtsRngState;
+  t = Math.imul(t ^ (t >>> 15), 1 | t);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
+
+function rtsRandInt(a, b) { return a + Math.floor(rtsRand() * (b - a + 1)); }
+function rtsRandF(a, b) { return a + rtsRand() * (b - a); }
+
 // путь к PNG-ресурсу спрайта в папке игры (те же файлы использует игра)
 function spriteAssetPath(id) { return 'assets/sprites/' + encodeURIComponent(id) + '.png'; }
 
@@ -76,9 +104,9 @@ const RTS_REQUIRED_BUILDINGS = ['townhall'];
 // showAmount — как показывать остаток на сцене: 'always' — всегда,
 //              'hover' — только при наведении мыши на источник.
 const DEFAULT_RESOURCES = {
-  forest:   { name: 'Лес', icon: '🌲', gen: 'forest',  count: 7,  amount: 0,    nearBase: false, showAmount: 'always', customSprite: null, customFrame: 0, spriteSize: 26 },
-  gold:     { name: 'Золотая жила', icon: '💰', gen: 'scatter', count: 22, amount: 100,  nearBase: false, showAmount: 'always', customSprite: null, customFrame: 0, spriteSize: 28 },
-  richgold: { name: 'Богатая жила', icon: '✨', gen: 'scatter', count: 3,  amount: 1000, nearBase: true,  showAmount: 'always', customSprite: null, customFrame: 0, spriteSize: 44 },
+  forest:   { name: 'Лес', icon: '🌲', gen: 'forest',  count: 7,  amount: 0,    nearBase: false, showAmount: 'always', customSprite: null, customFrame: 0 },
+  gold:     { name: 'Золотая жила', icon: '💰', gen: 'scatter', count: 22, amount: 100,  nearBase: false, showAmount: 'always', customSprite: null, customFrame: 0 },
+  richgold: { name: 'Богатая жила', icon: '✨', gen: 'scatter', count: 3,  amount: 1000, nearBase: true,  showAmount: 'always', customSprite: null, customFrame: 0 },
 };
 
 // ================= Пользовательские спрайты (PNG и спрайт-листы) =================
@@ -146,6 +174,8 @@ function rtsSanitize(content, sprites) {
     resOut[k] = d;
   }
   out.resources = resOut;
+  // настройки генерации карты (mapgen.js) — если есть, чиним и пропускаем дальше
+  if (content.mapgen) out.mapgen = rtsMapSanitize(content.mapgen);
   return out;
 }
 
@@ -156,7 +186,7 @@ function loadRTSContent() {
     const raw = localStorage.getItem(RTS_STORAGE_KEY);
     if (raw) {
       const d = JSON.parse(raw);
-      if (d && d.units && d.buildings) return rtsSanitize({ units: d.units, buildings: d.buildings, resources: d.resources || DEFAULT_RESOURCES });
+      if (d && d.units && d.buildings) return rtsSanitize({ units: d.units, buildings: d.buildings, resources: d.resources || DEFAULT_RESOURCES, mapgen: d.mapgen || null });
     }
   } catch (e) { /* повреждённые данные — используем дефолты */ }
   return rtsCloneDefaults();
@@ -173,8 +203,10 @@ function readRTSDraftSavedAt() {
   } catch (e) { return 0; }
 }
 
-function saveRTSContent(units, buildings, resources) {
-  localStorage.setItem(RTS_STORAGE_KEY, JSON.stringify({ units, buildings, resources: resources || {}, _savedAt: Date.now() }));
+function saveRTSContent(units, buildings, resources, mapgen) {
+  const d = { units, buildings, resources: resources || {}, _savedAt: Date.now() };
+  if (mapgen) d.mapgen = mapgen;
+  localStorage.setItem(RTS_STORAGE_KEY, JSON.stringify(d));
 }
 
 // нормализация произвольного JSON-контента (строка или объект) БЕЗ записи в хранилище.
@@ -184,9 +216,9 @@ function normalizeRTSContent(json) {
   const d = typeof json === 'string' ? JSON.parse(json) : json;
   if (!d || !d.units || !d.buildings) throw new Error('Неверный формат файла');
   // старых файлов без resources нет — тогда подставляем стандартную генерацию
-  const clean = rtsSanitize({ units: d.units, buildings: d.buildings, resources: d.resources || DEFAULT_RESOURCES }, d.sprites || {});
+  const clean = rtsSanitize({ units: d.units, buildings: d.buildings, resources: d.resources || DEFAULT_RESOURCES, mapgen: d.mapgen || null }, d.sprites || {});
   const sprites = (d.sprites && typeof d.sprites === 'object') ? d.sprites : {};
-  return { units: clean.units, buildings: clean.buildings, resources: clean.resources, sprites };
+  return { units: clean.units, buildings: clean.buildings, resources: clean.resources, sprites, mapgen: clean.mapgen || null };
 }
 
 function resetRTSContent() {
@@ -194,14 +226,16 @@ function resetRTSContent() {
   return rtsCloneDefaults();
 }
 
-function exportRTSContent(units, buildings, resources, sprites) {
+function exportRTSContent(units, buildings, resources, sprites, mapgen) {
   // _updatedAt — чтобы принимающая сторона (редактор на другом ПК) понимала свежесть файла
-  return JSON.stringify({ units, buildings, resources: resources || {}, sprites: sprites || {}, _updatedAt: Date.now() }, null, 2);
+  const out = { units, buildings, resources: resources || {}, sprites: sprites || {}, _updatedAt: Date.now() };
+  if (mapgen) out.mapgen = mapgen;
+  return JSON.stringify(out, null, 2);
 }
 
 function importRTSContent(json) {
   const clean = normalizeRTSContent(json);
-  saveRTSContent(clean.units, clean.buildings, clean.resources);
+  saveRTSContent(clean.units, clean.buildings, clean.resources, clean.mapgen);
   // библиотека ЗАМЕНЯЕТСЯ содержимым файла целиком — даже если у спрайтов
   // нет dataURL (в игровом rts_content.json они хранятся PNG-файлами в
   // assets/sprites). Картинки для таких спрайтов редактор догружает

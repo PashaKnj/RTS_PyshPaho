@@ -13,6 +13,12 @@ const { exec } = require('child_process');
 
 // корень раздачи: рядом с RTS.exe (в обычном режиме — папка со скриптом)
 const ROOT = process.pkg ? path.dirname(process.execPath) : __dirname;
+const SERVER_START = Date.now(); // момент подъёма сервера — для проверки актуальности
+// СНПИМОК mtime server.js на момент СТАРТА этого процесса: если файл изменён ПОСЛЕ
+// запуска — сервер устарел, и запускатель редактора (--editor) его перезапустит.
+// ВАЖНО: считывать только при старте, иначе сверка всегда «свежий».
+let SERVER_JS_MTIME = null;
+try { SERVER_JS_MTIME = fs.statSync(path.join(ROOT, 'server.js')).mtimeMs; } catch (e) { /* нет файла рядом с exe */ }
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -113,6 +119,14 @@ const server = http.createServer((req, res) => {
     res.end('{"ok":true}');
     return;
   }
+  // версия/актуальность: pid процесса, момент запуска и mtime server.js в папке раздачи.
+  // Запускатель редактора (RTS.exe --editor) сверяет это, чтобы понять:
+  // сервер запущен ли, и не устарел ли (server.js изменён после его запуска).
+  if (urlPath === '/__rts/version' && req.method === 'GET') {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, pid: process.pid, startedAt: SERVER_START, serverJsMtime: SERVER_JS_MTIME }));
+    return;
+  }
   if (urlPath === '/__rts/save' && req.method === 'POST') {
     handleSave(req, res);
     return;
@@ -193,8 +207,54 @@ function findExistingServer(fromPort, cb) {
   req.on('timeout', () => { req.destroy(); findExistingServer(fromPort + 1, cb); });
 }
 
+// запрос JSON-эндпоинта (для проверки версии работающего сервера)
+function getJsonFrom(port, urlPath, cb) {
+  const req = http.get({ host: '127.0.0.1', port, path: urlPath, timeout: 1500 }, (res) => {
+    let d = '';
+    res.on('data', (c) => { d += c; });
+    res.on('end', () => {
+      try { cb(JSON.parse(d)); } catch (e) { cb(null); }
+    });
+  });
+  req.on('error', () => cb(null));
+  req.on('timeout', () => { req.destroy(); cb(null); });
+}
+
+// ---------- УМНЫЙ ЗАПУСКАТЕЛЬ РЕДАКТОРА (RTS.exe --editor) ----------
+// 1) сервера нет — поднимаем свой и открываем окно редактора;
+// 2) сервер есть и свежий (server.js не менялся после его запуска) —
+//    просто открываем редактор в уже работающем;
+// 3) сервер есть, но устарел — гасим его и поднимаем свежий.
+function launchEditor() {
+  findExistingServer(8000, (port) => {
+    if (!port) { start(0); return; }
+    getJsonFrom(port, '/__rts/version', (v) => {
+      let localMtime = null;
+      try { localMtime = fs.statSync(path.join(ROOT, 'server.js')).mtimeMs; } catch (e) { /* нет server.js рядом */ }
+      // устарел = запущенный сервер видит другой mtime server.js (изменён/другая папка)
+      const stale = v && v.serverJsMtime != null && localMtime != null && v.serverJsMtime !== localMtime;
+      if (stale && v.pid) {
+        console.log('Найден устаревший сервер (pid ' + v.pid + ') — перезапускаю...');
+        exec('taskkill /F /PID ' + v.pid, (err) => {
+          if (err) { // не получилось убить — откроем что есть
+            if (!process.argv.includes('--no-browser')) openAppWindow('http://localhost:' + port + '/editor.html');
+            setTimeout(() => process.exit(0), 800);
+            return;
+          }
+          setTimeout(() => start(0), 700); // даём порту освободиться
+        });
+      } else {
+        if (!process.argv.includes('--no-browser')) openAppWindow('http://localhost:' + port + '/editor.html');
+        setTimeout(() => process.exit(0), 800);
+      }
+    });
+  });
+}
+
 if (process.argv.includes('--no-single-instance')) {
-  start(0);
+  if (process.argv.includes('--editor')) launchEditor(); else start(0);
+} else if (process.argv.includes('--editor')) {
+  launchEditor(); // сам содержит проверку «уже запущен» — второй findExistingServer не нужен
 } else {
   findExistingServer(8000, (port) => {
     if (port) {
