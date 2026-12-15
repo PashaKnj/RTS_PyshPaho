@@ -1,4 +1,4 @@
-// ============ Mini RTS on Phaser 3 ============
+// ============ Mini RTS on Phaser 4 ============
 const WORLD_W = 4800;
 const WORLD_H = 1600;
 // пиксельный шрифт проекта (assets/fonts/PixelifySans.ttf, подключён в index.html)
@@ -1090,7 +1090,7 @@ class GameScene extends Phaser.Scene {
     const p1 = { x: (p0.x + p2.x) / 2, y: (p0.y + p2.y) / 2 + rtsRandInt(-220, 220) };
     const roadPts = [];
     for (let t = 0; t <= 1.001; t += 0.02) {
-      roadPts.push(new Phaser.Geom.Point(
+      roadPts.push(new Phaser.Math.Vector2(
         (1 - t) * (1 - t) * p0.x + 2 * (1 - t) * t * p1.x + t * t * p2.x,
         (1 - t) * (1 - t) * p0.y + 2 * (1 - t) * t * p1.y + t * t * p2.y));
     }
