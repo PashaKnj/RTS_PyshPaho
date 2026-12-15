@@ -341,6 +341,13 @@ const COLOR_ORE = 0xf7de83;
 //      принудительного размера в мировых пикселях по длинной стороне.
 const SPRITE_PX = 1;
 
+// Основной цвет обводки выделения (контур спрайта через Rex Outline Filter,
+// per-object postFX шейдер). Анимация появления: проявление из прозрачности
+// → два быстрых мерцания → фиксированный этот цвет
+// (см. Unit.updateSelAnim() и патч outlineFade в assets/rex_outline_filter.js).
+// Пока белый — берём белый из палитры (решение пользователя).
+const SELECT_OUTLINE_COLOR = 0xf2fffc;
+
 // Y-sorting: порядок отрисовки мировых объектов по оси Y — объекты НИЗЕ
 // (больше y) ближе к камере и рисуются ПОВЕРХ. Мир 0..1600 px → глубина 0..16.
 // Технические слои (HP-бары, снаряды, UI) живут выше 20.
@@ -444,6 +451,11 @@ class SceneObject {
     this.dead = true;
     // освобождаем занятые тайлы (постройки/источники) при уничтожении
     if (this.scene && this.scene.releaseOccupancy) this.scene.releaseOccupancy(this);
+    // снимаем шейдерную обводку выделения с спрайта до его уничтожения
+    if (this._outlineCtl && this.sprite && this.sprite.filters) {
+      this.sprite.filters.internal.remove(this._outlineCtl);
+    }
+    this._outlineCtl = null;
     if (this.sprite) this.sprite.destroy();
     if (this._shadow) this._shadow.destroy();
   }
@@ -476,9 +488,8 @@ class Unit extends SceneObject {
     const texKey = resolveCustomTexture(scene, this.def) || 'blank-unit';
     this.createSprite(texKey); // пиксельная мерка размера — см. SPRITE_PX
     this.hpBar = scene.add.graphics().setDepth(20);
-    // selection indicator ring under the unit
-    this.selRing = scene.add.circle(x, y, 13, 0xc3ebcd, 0)
-      .setStrokeStyle(2, 0xc3ebcd).setVisible(false).setDepth(yDepth(y, -0.001));
+    // индикатор выделения — запечённая 1px обводка спрайта (создаётся
+    // лениво при выделении, см. updateRing(); раньше был круг под юнитом)
     // gold nugget in the worker's hands while carrying
     if (this.def.isWorker) {
       this.goldBag = scene.add.circle(x, y, 5, COLOR_ORE, 1)
@@ -489,8 +500,31 @@ class Unit extends SceneObject {
   get radius() { return this.def.radius; }
 
   updateRing() {
-    if (this.selRing) {
-      this.selRing.setVisible(this.selected).setStrokeStyle(2, 0xc3ebcd);
+    // индикатор выделения: контур спрайта через Rex Outline Filter
+    // (per-object postFX шейдер, WebGL only; в canvas-рендере filters нет —
+    // тогда индикатор просто отсутствует). Появляется при выделении с
+    // анимацией (updateSelAnim), снимается при снятии. Повторные вызовы
+    // (золото и т.п.) анимацию не перезапускают.
+    if (this.selected) {
+      // свойство sprite.filters появляется ТОЛЬКО после enableFilters()
+      if (!this._outlineCtl && this.sprite && typeof this.sprite.enableFilters === 'function') {
+        const RF = window.RexPlugins && window.RexPlugins.Filters;
+        if (RF && RF.OutlineController) {
+          this.sprite.enableFilters();
+          const fl = this.sprite.filters.internal;
+          this._outlineCtl = fl.add(new RF.OutlineController(fl.camera, {
+            thickness: 1,             // 1 текстель = 1 экраный пиксель при зуме 1
+            outlineColor: SELECT_OUTLINE_COLOR,
+            quality: 0.1,
+            outlineFade: 0,           // старт анимации: из полной прозрачности
+          }));
+          this._selAnim = { t: 0 };
+        }
+      }
+    } else if (this._outlineCtl) {
+      if (this.sprite && this.sprite.filters) this.sprite.filters.internal.remove(this._outlineCtl);
+      this._outlineCtl = null;
+      this._selAnim = null;
     }
     if (this.goldBag) {
       const show = this.carrying > 0;
@@ -502,8 +536,30 @@ class Unit extends SceneObject {
     }
   }
 
+  // Анимация появления обводки выделения: проявление из прозрачности,
+  // два быстрых мерцания, затем фиксированный основной цвет.
+  updateSelAnim(dt) {
+    if (!this._selAnim || !this._outlineCtl) return;
+    const a = this._selAnim;
+    a.t += dt;
+    // длительности в 2 раза короче исходных (0.12 / 0.36): анимация быстрее
+    const T1 = 0.06;          // проявление из прозрачности
+    const T2 = T1 + 0.18;     // + два мерцания по 0.09 c (0.045 вкл / 0.045 выкл)
+    if (a.t < T1) {
+      this._outlineCtl.outlineFade = a.t / T1;
+    } else if (a.t < T2) {
+      const on = Math.floor((a.t - T1) / 0.045) % 2 === 0;
+      this._outlineCtl.outlineFade = on ? 1 : 0.15;
+    } else {
+      // основной цвет уже белый (SELECT_OUTLINE_COLOR) — просто фиксируем
+      this._outlineCtl.outlineFade = 1;
+      this._selAnim = null;
+    }
+  }
+
   update(dt) {
     this._moved = false;
+    this.updateSelAnim(dt);
     if (this.attackCooldown > 0) this.attackCooldown -= dt;
     if (this.def.isWorker) this.updateWorker(dt);
     else this.updateWarrior(dt);
@@ -561,7 +617,6 @@ class Unit extends SceneObject {
     this._bobX = lat;
     this._bobY = -hop;
     this.sprite.setPosition(this.x + this._flipDX + this._bobX, this.y + this._bobY);
-    if (this.selRing) { this.selRing.setPosition(this.x, this.y); this.selRing.setDepth(yDepth(this.y, -0.001)); }
     if (this.goldBag) { this.goldBag.setPosition(this.x + this.radius, this.y - 2); this.goldBag.setDepth(yDepth(this.y, 0.002)); }
     return false;
   }
@@ -696,7 +751,6 @@ class Unit extends SceneObject {
 
   destroy() {
     if (this._settleTween) { this._settleTween.stop(); this._settleTween = null; }
-    if (this.selRing) this.selRing.destroy();
     if (this.goldBag) this.goldBag.destroy();
     super.destroy();
   }
@@ -957,6 +1011,14 @@ class GameScene extends Phaser.Scene {
   }
 
   create() {
+    // Rex Outline Filter (индикатор выделения — контур спрайта): регистрируем
+    // render node один раз (только WebGL-рендер). Плагин подключён
+    // script-тегом в index.html после phaser.min.js.
+    const RF = window.RexPlugins && window.RexPlugins.Filters;
+    if (RF && RF.OutlineFilter && this.renderer && this.renderer.renderNodes &&
+        !this.renderer.renderNodes.hasNode(RF.OutlineFilter.FilterName)) {
+      this.renderer.renderNodes.addNodeConstructor(RF.OutlineFilter.FilterName, RF.OutlineFilter);
+    }
     // нарезка пользовательских спрайтов на кадры (разметка задавалась в редакторе)
     this.sliceAllSprites();
 
@@ -2241,8 +2303,6 @@ class GameScene extends Phaser.Scene {
           b.x += nx * push; b.y += ny * push;
           a.syncSprite();
           b.syncSprite();
-          if (a.selRing) { a.selRing.setPosition(a.x, a.y); a.selRing.setDepth(yDepth(a.y, -0.001)); }
-          if (b.selRing) { b.selRing.setPosition(b.x, b.y); b.selRing.setDepth(yDepth(b.y, -0.001)); }
         }
       }
     }
