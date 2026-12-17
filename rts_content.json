@@ -183,40 +183,24 @@
   },
   "mapgen": {
     "seed": 2,
-    "baseTile": "grass",
+    "baseTile": "dirt",
     "dither": true,
     "layers": [
       {
         "id": "m1",
         "enabled": true,
-        "tile": "grass",
-        "kind": "fbm",
-        "freq": 0.06,
-        "lo": 0.6
-      },
-      {
-        "id": "m2",
-        "enabled": true,
         "tile": "meadow",
         "kind": "value",
-        "freq": 0.08,
-        "lo": 0.66
+        "freq": 1,
+        "lo": 0.27
       },
       {
-        "id": "m3",
+        "id": "l2",
         "enabled": true,
-        "tile": "stone",
-        "kind": "value",
-        "freq": 0.04,
-        "lo": 0.51
-      },
-      {
-        "id": "m4",
-        "enabled": true,
-        "tile": "dirt",
-        "kind": "value",
-        "freq": 0.075,
-        "lo": 0.31
+        "tile": "sand",
+        "kind": "fbm",
+        "freq": 0.155,
+        "lo": 0.5
       }
     ],
     "overlays": {
@@ -319,5 +303,5 @@
       ]
     }
   },
-  "_updatedAt": 1797342703468
+  "_updatedAt": 1797377747191
 }

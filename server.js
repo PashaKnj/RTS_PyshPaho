@@ -156,6 +156,12 @@ const server = http.createServer((req, res) => {
   });
 });
 
+// значение флага вида --flag value (например --page perf.html?units=500)
+function argValue(flag) {
+  const i = process.argv.indexOf(flag);
+  return i !== -1 && process.argv[i + 1] ? process.argv[i + 1] : null;
+}
+
 // ищем свободный порт: 8000, 8001, ... (если 8000 занят)
 function start(portAttempt) {
   const port = 8000 + portAttempt;
@@ -169,9 +175,11 @@ function start(portAttempt) {
     }
   });
   server.listen(port, '127.0.0.1', () => {
-    const url = 'http://localhost:' + port + '/index.html';
+    // --page <путь> — какая страница открывается в браузере (для perf-теста и пр.)
+    const page = argValue('--page') || 'index.html';
+    const url = 'http://localhost:' + port + '/' + page;
     console.log('====================================================');
-    const editorUrl = url.replace('index.html', 'editor.html');
+    const editorUrl = 'http://localhost:' + port + '/editor.html';
     console.log('  Mini RTS: сервер запущен');
     console.log('  Игра:     ' + url);
     console.log('  Редактор: ' + editorUrl + ' (или RTS.exe --editor — окно без браузера)');
@@ -185,6 +193,7 @@ function start(portAttempt) {
     } else if (!process.argv.includes('--no-browser')) {
       openBrowser(url);
     }
+    if (page !== 'index.html') console.log('  Открыта страница: ' + url);
   });
 }
 
@@ -258,7 +267,9 @@ if (process.argv.includes('--no-single-instance')) {
 } else {
   findExistingServer(8000, (port) => {
     if (port) {
-      const url = 'http://localhost:' + port + '/index.html';
+      // существующий сервер тоже умеет отдавать любую страницу — открываем её
+      const page = argValue('--page') || 'index.html';
+      const url = 'http://localhost:' + port + '/' + page;
       console.log('Игра уже запущена: ' + url);
       console.log('Открываю существующее окно...');
       if (!process.argv.includes('--no-browser')) openBrowser(url);

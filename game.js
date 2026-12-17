@@ -1,6 +1,33 @@
 // ============ Mini RTS on Phaser 4 ============
-const WORLD_W = 4800;
-const WORLD_H = 1600;
+// game.js САМ грузит все свои зависимости в фиксированном порядке (RTS_DEPS):
+// страницы (index.html, perf.html) подключают только этот скрипт, поэтому
+// «забыть» phaser или плагин обводки на странице уже невозможно.
+// Тест производительности ставит window.__RTS_SQUARE_MAP до подключения
+// game.js — тогда карта квадратная 2400x2400 (столько же пикселей,
+// сколько в обычном мире 4800x1600).
+const RTS_DEPS = [
+  'content.js',                  // типы юнитов/построек из rts_content.json
+  'mapgen.js',                   // тайловая генерация земли
+  'assets/phaser.min.js',        // движок
+  'assets/rex_outline_filter.js' // контур выделения юнитов (Rex Outline Filter)
+];
+
+// цепочка загрузки: следующий скрипт — только после onload предыдущего
+function RTS_loadDeps(i) {
+  if (i >= RTS_DEPS.length) { RTS_boot(); return; }
+  const s = document.createElement('script');
+  s.src = RTS_DEPS[i];
+  s.onload = () => RTS_loadDeps(i + 1);
+  s.onerror = () => console.error('[game] не загружена зависимость: ' + RTS_DEPS[i]);
+  document.head.appendChild(s);
+}
+
+// Весь код игры — внутри RTS_boot(): он выполняется только после всех
+// зависимостей (Phaser нужен уже при разборе классов game.js).
+function RTS_boot() {
+// Размеры мира (квадратная карта — только для perf-теста, см. шапку).
+const WORLD_W = window.__RTS_SQUARE_MAP ? 2400 : 4800;
+const WORLD_H = window.__RTS_SQUARE_MAP ? 2400 : 1600;
 // пиксельный шрифт проекта (assets/fonts/PixelifySans.ttf, подключён в index.html)
 // запасной Segoe UI Emoji — чтобы эмодзи (🔊, 🚩) не ломались
 const GAME_FONT = '"Pixelify Sans", "Segoe UI Emoji", sans-serif';
@@ -2418,7 +2445,10 @@ class GameScene extends Phaser.Scene {
       this.assignCameras();
     }
     if (this.gameOver) return;
-    const dt = delta / 1000;
+    // ЗАЩИТА ОТ ВЫБРОСОВ: после GC/возврата во вкладку delta может быть сотни мс —
+    // без клампа юниты «телепортируются», а перезарядки проскакивают. 100 мс —
+    // тот же предел, что в perf.js; дальше 100 мс симуляция не бежит быстрее реального времени
+    const dt = Math.min(delta, 100) / 1000;
 
     // призрак здания в режиме установки: мерцание по синусоиде + ПРИВЯЗКА К МЫШИ
     // КАЖДЫЙ КАДР (иначе при прокрутке камеры призрак остаётся на старом месте,
@@ -2472,7 +2502,11 @@ const config = {
   },
   parent: 'game',
   scene: GameScene,
-  pixelArt: true                 // nearest-neighbor: пиксели без сглаживания/фильтрации
+  pixelArt: true,                // nearest-neighbor: пиксели без сглаживания/фильтрации
+  // ВАЖНО: Phaser по умолчанию сглаживает delta (smoothStep=true) — после изменений
+  // fps симуляция временно идёт медленнее/быстрее реального времени (неровность).
+  // выключаем: в update приходит сырая delta, наш кламп выше держит выбросы
+  fps: { smoothStep: false }
 };
 
 // запуск игры — вызывается после загрузки rts_content.json
@@ -2512,4 +2546,16 @@ async function rtsBootGame() {
   if (warn) warn.style.display = _contentSource === 'file' ? 'none' : 'block';
 }
 
-rtsBootGame();
+  // размеры мира и звук экспортируются наружу — для perf.js и автотестов
+  window.WORLD_W = WORLD_W;
+  window.WORLD_H = WORLD_H;
+  window.GAME_FONT = GAME_FONT;
+  window.SFX = SFX;
+  window.Music = Music;
+
+  // запуск: сначала читаем rts_content.json, потом старт игры
+  rtsBootGame();
+}
+
+// запуск цепочки зависимостей: всё загружено — RTS_boot() стартует игру
+RTS_loadDeps(0);

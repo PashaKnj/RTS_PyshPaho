@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <title>RTS — тест производительности</title>
+  <style>
+    html, body { margin: 0; padding: 0; background: #1f1c1e; overflow: hidden; }
+    canvas { display: block; }
+  </style>
+</head>
+<body>
+  <!-- Тест производительности НАД настоящей игрой: тот же стек, что и index.html.
+       Скрипты грузит сам game.js (RTS_DEPS), поэтому на странице только его
+       и хук теста. Флаг квадратной карты (2400x2400) — конфиг, ставится ДО game.js.
+       ВАЖНО: открывать только через HTTP-сервер (perf_test.bat → server.js --page):
+       на file:// браузер запрещает XHR и спрайты не грузятся.
+       Настройки (юнитов на сторону, автокамера) — query-параметры ?units=&cam=. -->
+  <script>window.__RTS_SQUARE_MAP = true;</script>
+  <script src="game.js"></script>
+  <script src="perf.js"></script>
+</body>
+</html>

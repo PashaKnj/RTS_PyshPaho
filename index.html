@@ -26,12 +26,8 @@
     в редакторе — тогда игра подхватит его автоматически.
   </div>
   <div id="game"></div>
-  <script src="content.js"></script>
-  <script src="mapgen.js"></script>
-  <script src="assets/phaser.min.js"></script>
-  <!-- Rex Outline Filter (контур выделения юнитов), phaser4-rex-plugins, MIT,
-       с патчем outlineFade — см. заголовок файла -->
-  <script src="assets/rex_outline_filter.js"></script>
+  <!-- Все зависимости игры (content.js, mapgen.js, phaser.min.js,
+       rex_outline_filter.js) грузит сам game.js в фиксированном порядке -->
   <script src="game.js"></script>
 </body>
 </html>
